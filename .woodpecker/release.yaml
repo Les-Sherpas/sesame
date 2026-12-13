@@ -1,9 +1,8 @@
 # A v* tag publishes ghcr.io/les-sherpas/sesame-broker (private), ghcr.io/les-sherpas/sesame
 # (public) and the sesame-darwin-arm64 release asset the macOS golden image bakes in.
 # Kaniko, not buildx: buildx's plugin runs privileged (see sherpas-flock .woodpecker/image.yaml).
-# Secrets: ghcr_username/ghcr_token (repo, events tag) until migration step 6 moves them to the
-# broker; gh_app_id/gh_app_pem as repository copies scoped to events tag (the org secrets do not
-# cover tag), deleted in Task 26 (migration step 8).
+# Credentials come from the credential broker (client sesame, secret sesame_client):
+# the ghcr.io write PAT (static github-packages-write) and a contents=write token for the release.
 when:
   - event: tag
     ref: refs/tags/v*
@@ -12,43 +11,51 @@ labels:
   platform: linux/amd64
 
 steps:
+  # The kaniko plugin has no shell to run sesame: this step writes the ghcr.io credential to
+  # .sesame/kaniko.env, which the plugin's env_file setting exports (PLUGIN_USERNAME,
+  # PLUGIN_PASSWORD) before it logs in. .dockerignore keeps .sesame out of the build context.
+  - name: sesame
+    image: ghcr.io/les-sherpas/sesame@sha256:079106a3c0a67341c0f320b150f67b3090f470ff0231f0321cc2e94d54afed2c
+    environment:
+      SESAME_URL: http://172.17.0.1:1055
+      SESAME_HANDLE:
+        from_secret: sesame_client
+    commands:
+      - mkdir -p .sesame && cp /usr/local/bin/sesame .sesame/sesame
+      - password="$(sesame get github-packages-write)"
+      - printf 'PLUGIN_USERNAME=loup-peluso\nPLUGIN_PASSWORD=%s\n' "$password" > .sesame/kaniko.env
+
   - name: broker image
-    image: woodpeckerci/plugin-kaniko
+    image: woodpeckerci/plugin-kaniko:2.3.5
     settings:
       registry: ghcr.io
       repo: les-sherpas/sesame-broker
       tags: ${CI_COMMIT_TAG}
       target: broker
-      username:
-        from_secret: ghcr_username
-      password:
-        from_secret: ghcr_token
+      env_file: .sesame/kaniko.env
 
   - name: sesame image
-    image: woodpeckerci/plugin-kaniko
+    image: woodpeckerci/plugin-kaniko:2.3.5
     settings:
       registry: ghcr.io
       repo: les-sherpas/sesame
       tags: ${CI_COMMIT_TAG}
       target: sesame
       build_args: VERSION=${CI_COMMIT_TAG}
-      username:
-        from_secret: ghcr_username
-      password:
-        from_secret: ghcr_token
+      env_file: .sesame/kaniko.env
 
   - name: darwin binary
     image: golang:1-bookworm
     environment:
-      GH_APP_ID:
-        from_secret: gh_app_id
-      GH_APP_PEM:
-        from_secret: gh_app_pem
+      SESAME_URL: http://172.17.0.1:1055
+      SESAME_HANDLE:
+        from_secret: sesame_client
     commands:
+      - rm -f .sesame/kaniko.env
       - apt-get update -qq && apt-get install -y -qq --no-install-recommends gh >/dev/null
       - mkdir -p dist
       - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=$CI_COMMIT_TAG" -o dist/sesame-darwin-arm64 ./cmd/sesame
       - (cd dist && sha256sum sesame-darwin-arm64 > SHA256SUMS && cat SHA256SUMS)
-      - token=$(bash scripts/gh-app-token.sh Les-Sherpas/sesame)
-      - unset GH_APP_ID GH_APP_PEM
+      - token=$(./.sesame/sesame mint sesame --perm contents=write)
+      - unset SESAME_HANDLE
       - GH_TOKEN=$token gh release create "$CI_COMMIT_TAG" dist/sesame-darwin-arm64 dist/SHA256SUMS --repo Les-Sherpas/sesame --title "$CI_COMMIT_TAG" --notes "sesame-darwin-arm64 for the macOS golden image; images ghcr.io/les-sherpas/sesame and sesame at this tag."
