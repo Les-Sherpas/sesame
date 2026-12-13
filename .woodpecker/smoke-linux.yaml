@@ -9,7 +9,8 @@ matrix:
   AGENT:
     - builder-machine-r1
     - builder-machine-r2
-    - builder-machine-r3
+    # r3 (188.34.136.240) is not registered: no Woodpecker agent, its sshd refuses
+    # the Hetzner and Sherpas keys, and it is not in the tailnet. It joins this matrix when it exists.
 
 labels:
   platform: linux/amd64
