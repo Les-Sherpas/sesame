@@ -1,0 +1,15 @@
+# Every push and pull request: vet, race tests, and the two cross-builds the release ships.
+when:
+  - event: [push, pull_request]
+
+labels:
+  platform: linux/amd64
+
+steps:
+  - name: test
+    image: golang:1-bookworm
+    commands:
+      - go vet ./...
+      - go test -race ./...
+      - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/sesame
+      - CGO_ENABLED=0 go build -o /dev/null ./cmd/sesame-broker
