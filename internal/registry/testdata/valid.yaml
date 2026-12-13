@@ -1,0 +1,44 @@
+clients:
+  - name: oh-my-pi
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [tag, manual]
+    allow:
+      - github: { repo: oh-my-pi,     permissions: { contents: read } }
+      - github: { repo: homebrew-tap, permissions: { contents: write } }
+      - aws:    { role: apt-publisher }
+      - static: { name: macos-signing-p12 }
+  - name: sherpas-api
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [push, manual, cron, deployment]
+    allow:
+      - github: { repo: sherpas-api, permissions: { contents: write, statuses: write } }
+      - static: { name: github-packages-read }
+      - static: { name: github-packages-write }
+  - name: sherpas-api:pr
+    kind: ci-repo-pr
+    owner: loup-peluso
+    handle_events: [pull_request]
+    allow:
+      - github: { repo: sherpas-api, permissions: { contents: read } }
+      - static: { name: github-packages-read }
+  - name: loup
+    kind: operator
+    headscale_login: loup
+    allow:
+      - github: { repo: "*", permissions: { contents: write } }
+      - aws:    { role: "*" }
+      - static: { name: "*" }
+
+static_secrets:
+  - { name: github-packages-read,  kind: github-pat-classic, scopes: [read:packages],  owner: loup-peluso, rotate_by: 2027-06-01 }
+  - { name: github-packages-write, kind: github-pat-classic, scopes: [write:packages], owner: loup-peluso, rotate_by: 2027-06-01 }
+  - { name: macos-signing-p12,     kind: signing-identity,   owner: loup-peluso, rotate_by: 2027-12-01 }
+
+aws_roles:
+  - { name: apt-publisher }
+  - { name: ecr-push, max_session_seconds: 1800 }
+
+registered:
+  - { name: woodpecker-admin-api, kind: woodpecker-internal, material: "1password:Woodpecker CI — admin API token (loup-peluso)", rotate_by: 2027-12-01 }
