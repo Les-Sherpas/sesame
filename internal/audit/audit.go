@@ -1,0 +1,43 @@
+// Package audit writes one JSON line per broker event to stdout, which the k3s log
+// collector ships to VictoriaLogs. No field ever holds a credential value.
+package audit
+
+import (
+	"encoding/json"
+	"io"
+	"sync"
+	"time"
+)
+
+// Event values: grant, deny, error, whoami, reload, reload_failed, rotate_by_breach, heartbeat.
+type Event struct {
+	Time   time.Time         `json:"ts"`
+	Event  string            `json:"event"`
+	Peer   string            `json:"peer,omitempty"`
+	Node   string            `json:"node,omitempty"`
+	Tags   []string          `json:"tags,omitempty"`
+	Login  string            `json:"login,omitempty"`
+	Client string            `json:"client,omitempty"`
+	Engine string            `json:"engine,omitempty"`
+	Target string            `json:"target,omitempty"`
+	Scope  map[string]string `json:"scope,omitempty"`
+	Status int               `json:"status,omitempty"`
+	Reason string            `json:"reason,omitempty"`
+}
+
+type Logger struct {
+	W   io.Writer
+	Now func() time.Time
+	mu  sync.Mutex
+}
+
+func (l *Logger) Log(e Event) {
+	e.Time = l.Now().UTC()
+	b, err := json.Marshal(e)
+	if err != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, _ = l.W.Write(append(b, '\n'))
+}
