@@ -4,9 +4,9 @@ go 1.27.4
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.49.1
-	github.com/aws/aws-sdk-go-v2/config v1.33.30
+	github.com/aws/aws-sdk-go-v2/config v1.33.9
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
-	github.com/aws/aws-sdk-go-v2/service/ssm v1.85.1
+	github.com/aws/aws-sdk-go-v2/service/ssm v1.77.0
 	github.com/aws/aws-sdk-go-v2/service/sts v1.56.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	gopkg.in/yaml.v3 v3.0.1
