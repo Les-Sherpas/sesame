@@ -1,0 +1,25 @@
+# Manual with SMOKE_MACOS=1: the same proof from a macOS VM (sesame baked into the golden
+# image, sesame proxy started by the launcher, SESAME_URL in the agent environment).
+when:
+  - event: manual
+    evaluate: 'SMOKE_MACOS == "1"'
+
+labels:
+  backend: local
+  platform: darwin/arm64
+  pool: vm
+  size: small
+
+steps:
+  - name: smoke
+    image: bash
+    environment:
+      SESAME_HANDLE:
+        from_secret: sesame_client
+    commands:
+      - echo "machine $CI_MACHINE broker $SESAME_URL"
+      - sesame whoami
+      - |
+        t=$(sesame mint sesame)
+        printf 'Authorization: Bearer %s\n' "$t" | curl -fsS -o /dev/null -w 'github %{http_code}\n' -H @- https://api.github.com/repos/Les-Sherpas/sesame
+      - if sesame mint overlord-plugins; then echo "minted for a repository outside the grant" && exit 1; fi
