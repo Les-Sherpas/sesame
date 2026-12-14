@@ -127,6 +127,59 @@ func TestWorkloadRefusesAptSign(t *testing.T) {
 	}
 }
 
+// A session of a role the broker vends, or the broker's own IAM user, proves no workload:
+// whoever holds those credentials would become the workload (FCODE-9).
+func TestWorkloadRefusesBrokerAWSPrincipals(t *testing.T) {
+	cases := map[string]struct{ arn, want string }{
+		"vended role":                {"arn:aws:iam::226016658082:role/apt-publisher", "a role the broker vends"},
+		"vended role, cased":         {"arn:aws:iam::226016658082:role/Apt-Publisher", "a role the broker vends"},
+		"vended role, other account": {"arn:aws:iam::111111111111:role/apt-publisher", "a role the broker vends"},
+		"broker user":                {"arn:aws:iam::226016658082:user/sesame", "the broker's own IAM user"},
+		"broker user, pathed":        {"arn:aws:iam::226016658082:user/service-users/sesame", "must match"},
+		"vended role, pathed":        {"arn:aws:iam::226016658082:role/sesame/apt-publisher", "must match"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(issuersYAML(t) + base + `
+  - { name: w, kind: workload, federation: [ { aws: { role_arn: "` + tc.arn + `" } } ], allow: [] }`))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	if _, err := Parse([]byte(issuersYAML(t) + base + `
+  - { name: w, kind: workload, federation: [ { aws: { role_arn: "arn:aws:iam::226016658082:user/sesame-reader" } } ], allow: [] }`)); err != nil {
+		t.Fatalf("another user: %v", err)
+	}
+}
+
+// A workload holds a static secret only when every scope of it is a read scope, and never
+// a gpg-key.
+func TestWorkloadStatics(t *testing.T) {
+	cases := map[string]struct{ static, want string }{
+		"write-scoped":  {"pkg-write", "a workload gets only a read-scoped static secret"},
+		"gpg-key":       {"apt-key", "a workload gets no gpg-key static secret"},
+		"without scope": {"p12", "a workload gets only a read-scoped static secret"},
+	}
+	// apt-key is read-scoped: a gpg-key is refused whatever its scopes.
+	statics := strings.Replace(base, "aws_roles:", `  - { name: apt-key, kind: gpg-key, scopes: [read:packages], owner: o, rotate_by: 2027-06-01 }
+  - { name: p12, kind: signing-identity, owner: o, rotate_by: 2027-06-01 }
+aws_roles:`, 1)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(issuersYAML(t) + statics + `
+  - { name: w, kind: workload, federation: [ { oidc: { issuer: k3s, subject: s } } ], allow: [ { static: { name: ` + tc.static + ` } } ] }`))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	if _, err := Parse([]byte(issuersYAML(t) + statics + `
+  - { name: w, kind: workload, federation: [ { oidc: { issuer: k3s, subject: s } } ], allow: [ { static: { name: pkg-read } } ] }`)); err != nil {
+		t.Fatalf("read-scoped: %v", err)
+	}
+}
+
 func TestIssuerRejects(t *testing.T) {
 	k, _ := rsa.GenerateKey(rand.Reader, 2048)
 	weak, _ := rsa.GenerateKey(rand.Reader, 1024)

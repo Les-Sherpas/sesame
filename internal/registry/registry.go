@@ -583,6 +583,12 @@ func (c Client) validateGrant(g Grant, wild wildcards, statics map[string]Static
 		if c.Kind == KindCIRepoPR && !readOnly(s) {
 			return errors.New("a pull-request client gets only a read-scoped static secret")
 		}
+		if c.Kind == KindWorkload && s.Kind == KindGPGKey {
+			return errors.New("a workload gets no gpg-key static secret")
+		}
+		if c.Kind == KindWorkload && !readOnly(s) {
+			return errors.New("a workload gets only a read-scoped static secret")
+		}
 	case g.AptSign != nil:
 		if c.Kind == KindCIRepoPR {
 			return errors.New("a pull-request client signs nothing")
