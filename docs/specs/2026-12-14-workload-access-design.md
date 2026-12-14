@@ -50,9 +50,11 @@ flowchart LR
   public one is `workload.Verifier.Resolve`.
 - The two populations never cross: `identity.Resolve` never returns a `workload` client (it has no
   handle, no login), and the workload verifier only returns `workload` clients.
-- TLS ends at Traefik (cert-manager, `letsencrypt-production`), as for every k3s app; Traefik's
-  `ratelimit` middleware bounds each source address. The pod sees Traefik as `RemoteAddr`; the
-  audit line adds `X-Forwarded-For` as `forwarded_for`, informational only.
+- TLS ends at Traefik, with a certificate from the namespace's DNS-01 Issuer (an HTTP-01 solver
+  pod would be refused by namespace `sesame`'s admission policy). Traefik's `ratelimit`
+  middleware caps the total: k3s servicelb masquerades, so Traefik sees one address per node and
+  every caller shares about 30/s. The pod sees Traefik as `RemoteAddr`; the audit line adds
+  `X-Forwarded-For` as `forwarded_for`, which is an svclb address, informational only.
 
 ## Authentication
 
@@ -210,8 +212,8 @@ prints the `public_key` line for the registry. `sesame whoami` on the public rou
   600 s) at `/var/run/secrets/sesame/token`; an init container copies `sesame` from the
   digest-pinned public image into an `emptyDir`; the ghcr registry's credentials become
   `ext:<script>` (with `credsexpire`) whose script prints
-  `sherpas-packages-publisher:$(sesame get github-packages-read)`. The `ghcr-read` Secret and its
-  SSM parameter are no longer needed.
+  `loup-peluso:$(sesame get github-packages-read)` (the token's owner). No registry credential
+  is stored in the cluster.
 - `apps/sesame`: Service port `public` 8080, the Ingress above, the ingress NetworkPolicy opened to
   Traefik on 8080 only, `PUBLIC_ADDR`/`PUBLIC_URL` env.
 - `sherpas-infrastructure`: `sesame.sherpas.com` in `environments/aws/k3s/dns.tf`, the `k3s`
@@ -244,6 +246,7 @@ The code for all four proofs ships in one sesame pull request and one release: a
 entry uses admits nobody. Adoption goes in steps, each a registry change plus its gitops change:
 
 1. `apps/sesame` public listener, Ingress and DNS; the `k3s` issuer; the image updater moves to
-   Sesame and the `ghcr-read` path is dropped.
+   Sesame. Done 2026-12-14 (sesame v0.1.7, sherpas-gitops#218 and #219, sherpas-infrastructure#760
+   and #765).
 2. GKE and GitHub Actions issuers, declared with their first workloads.
 3. AWS roles and machine keys, declared with their first workloads.
