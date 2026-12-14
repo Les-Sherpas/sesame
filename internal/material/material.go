@@ -124,9 +124,13 @@ func Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot, error) {
 }
 
 func parseAWSKey(b []byte) (*AWSKey, error) {
+	// The decoder's own error can quote the secret's bytes: name the cause instead.
 	var k AWSKey
-	if json.Unmarshal(b, &k) != nil || k.AccessKeyID == "" || k.SecretAccessKey == "" {
-		return nil, errors.New(`want {"access_key_id":…,"secret_access_key":…}`)
+	if json.Unmarshal(b, &k) != nil {
+		return nil, errors.New(`not a JSON object: want {"access_key_id":…,"secret_access_key":…}`)
+	}
+	if k.AccessKeyID == "" || k.SecretAccessKey == "" {
+		return nil, errors.New(`a field is missing or empty: want {"access_key_id":…,"secret_access_key":…}`)
 	}
 	return &k, nil
 }
