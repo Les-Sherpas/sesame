@@ -42,6 +42,7 @@ function grantTarget(g: Grant): string {
     case 'aws':
       return g.role;
     case 'static':
+    case 'apt_sign':
       return g.name;
   }
 }

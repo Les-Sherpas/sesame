@@ -62,6 +62,20 @@ export function ClientPage() {
                     <Badge tone="bad">none: the broker refuses this operator</Badge>
                   )}
                 </dd>
+                <dt className="text-zinc-500">step-up keys</dt>
+                <dd>
+                  {client.step_up_keys?.length ? (
+                    <ul className="space-y-1">
+                      {client.step_up_keys.map((k) => (
+                        <li key={k} className="font-mono text-xs break-all">
+                          {k}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    '—'
+                  )}
+                </dd>
               </>
             ) : client.kind === 'workload' ? (
               <>

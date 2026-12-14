@@ -15,12 +15,15 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Les-Sherpas/sesame/internal/stepup"
 )
 
 // DefaultURL is the broker's fully qualified MagicDNS name (Headscale base_domain
 // nodes.sherpas.com). A single-label name would go through the network's search
-// domain whenever MagicDNS is off, and a hostile network could answer it.
-const DefaultURL = "http://sesame.nodes.sherpas.com"
+// domain whenever MagicDNS is off, and a hostile network could answer it. HTTPS: the
+// broker's port 443 serves a public Let's Encrypt certificate for this name.
+const DefaultURL = "https://sesame.nodes.sherpas.com"
 
 // The tailnet's address ranges: Tailscale's CGNAT IPv4 range and its IPv6 ULA prefix.
 var tailnetPrefixes = []netip.Prefix{
@@ -34,6 +37,8 @@ type Client struct {
 	// Prover proves a workload on the public listener (SESAME_AUTH); Handle is then empty.
 	Prover Prover
 	HTTP   *http.Client
+	// StepUp, when set, signs every request for the operator's break_glass grants.
+	StepUp stepup.Signer
 }
 
 // FromEnv reads SESAME_URL, SESAME_HANDLE (a CI repository's sesame_client secret) and
@@ -119,6 +124,13 @@ type Secret struct {
 	RotateBy  string     `json:"rotate_by"`
 }
 
+type AptSignature struct {
+	InRelease   string `json:"inrelease"`
+	ReleaseGPG  string `json:"release_gpg"`
+	Fingerprint string `json:"fingerprint"`
+	Suite       string `json:"suite"`
+}
+
 type WhoAmI struct {
 	Addr    string   `json:"addr"`
 	Node    string   `json:"node"`
@@ -148,23 +160,33 @@ func (c *Client) Secret(ctx context.Context, name string) (*Secret, error) {
 	return &out, c.do(ctx, http.MethodGet, "/v1/secret/"+url.PathEscape(name), nil, &out)
 }
 
+// AptSign has the broker sign an apt Release file with the gpg-key static secret key.
+func (c *Client) AptSign(ctx context.Context, key string, release []byte) (*AptSignature, error) {
+	var out AptSignature
+	return &out, c.do(ctx, http.MethodPost, "/v1/apt/sign", map[string]any{"key": key, "release": release}, &out)
+}
+
 func (c *Client) WhoAmI(ctx context.Context) (*WhoAmI, error) {
 	var out WhoAmI
 	return &out, c.do(ctx, http.MethodGet, "/v1/whoami", nil, &out)
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
-	var body io.Reader
+	var b []byte
 	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
+		var err error
+		if b, err = json.Marshal(in); err != nil {
 			return err
 		}
-		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(b))
 	if err != nil {
 		return err
+	}
+	if c.StepUp != nil {
+		if err := stepup.Sign(req, b, c.StepUp, time.Now()); err != nil {
+			return err
+		}
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -184,7 +206,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		return fmt.Errorf("broker unreachable at %s: %w", c.BaseURL, err)
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	// An apt signature answer carries the InRelease file: up to 1 MiB of Release.
+	b, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return err
 	}

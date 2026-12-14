@@ -2,6 +2,7 @@
 // (internal/server/registry_view_test.go); parsing them here proves both sides agree.
 import { describe, expect, it } from 'vitest';
 import registry from './fixtures/registry.json';
+import registryBreakGlass from './fixtures/registry-break-glass.json';
 import registryDenied from './fixtures/registry-denied.json';
 import whoamiDenied from './fixtures/whoami-denied.json';
 import whoamiOperator from './fixtures/whoami-operator.json';
@@ -23,6 +24,21 @@ describe('broker contract', () => {
     expect(reg.static_secrets.find((s) => s.name === 'macos-signing-p12')?.rotated_at).toEqual(
       new Date('2026-12-12T10:00:00Z'),
     );
+  });
+
+  it('parses apt_sign grants, break_glass entries and step-up fingerprints', () => {
+    const reg = registrySchema.parse(registryBreakGlass);
+    const mimic = reg.clients.find((c) => c.name === 'mimic');
+    expect(mimic?.allow[0]).toEqual({
+      type: 'apt_sign',
+      name: 'apt-signing-key',
+      suites: ['mimic'],
+    });
+    const operator = reg.clients.find((c) => c.kind === 'operator');
+    expect(operator).toMatchObject({
+      step_up_keys: ['SHA256:4Fd3bwAMeDippXQWBFd6Da+MPQl5Fa4AeaEzrPNYrZk'],
+    });
+    expect(operator?.allow.filter((g) => g.break_glass)).toHaveLength(3);
   });
 
   it('parses a refusal', () => {

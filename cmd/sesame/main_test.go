@@ -3,27 +3,38 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/ssh/agent"
+
 	"github.com/Les-Sherpas/sesame/internal/client"
 	"github.com/Les-Sherpas/sesame/internal/registry"
+	"github.com/Les-Sherpas/sesame/internal/stepup"
 )
 
 type seen struct {
-	auth string
-	body map[string]any
+	auth   string
+	body   map[string]any
+	stepUp string
 }
 
 func broker(t *testing.T, s *seen) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.auth = r.Header.Get("Authorization")
+		s.stepUp = r.Header.Get(stepup.HeaderSignature)
 		s.body = nil
 		json.NewDecoder(r.Body).Decode(&s.body)
 		w.Header().Set("Content-Type", "application/json")
@@ -37,6 +48,13 @@ func broker(t *testing.T, s *seen) *httptest.Server {
 		case "GET /v1/secret/forbidden":
 			w.WriteHeader(403)
 			w.Write([]byte(`{"error":"client oh-my-pi may not get static secret forbidden"}`))
+		case "POST /v1/apt/sign":
+			if s.body["key"] != "apt-signing-key" {
+				w.WriteHeader(403)
+				w.Write([]byte(`{"error":"client mimic may not sign suite [x] with other"}`))
+				return
+			}
+			w.Write([]byte(`{"inrelease":"-----BEGIN PGP SIGNED MESSAGE-----\nIN","release_gpg":"-----BEGIN PGP SIGNATURE-----\nDET","fingerprint":"A6D2","suite":"mimic"}`))
 		case "GET /v1/whoami":
 			if s.auth == "" {
 				w.Write([]byte(`{"addr":"a","node":"laptop.","tags":null,"login":"denis","denied":"login \"denis\" is not a registered operator"}`))
@@ -148,7 +166,8 @@ func TestWhoami(t *testing.T) {
 
 func TestRegistryCommands(t *testing.T) {
 	code, out, errs := sesame(t, nil, "registry", "check", "../../internal/registry/testdata/valid.yaml")
-	if code != 0 || !strings.HasPrefix(out, "ok: 1 issuers, 5 clients") {
+	// valid.yaml is today's shape: its operator still holds wildcards without break_glass.
+	if code != 0 || !strings.Contains(out, "ok: 1 issuers, 5 clients") || strings.Count(out, "warning: client \"loup\"") != 3 {
 		t.Fatalf("check: %d %q %q", code, out, errs)
 	}
 	code, out, _ = sesame(t, nil, "ls", "--registry", "../../internal/registry/testdata/valid.yaml")
@@ -199,5 +218,101 @@ func TestWorkloadWhoami(t *testing.T) {
 	if !strings.Contains(out.String(), "auth:    oidc") || !strings.Contains(out.String(), "subject: system:serviceaccount:a:b") ||
 		!strings.Contains(out.String(), "client: image-updater") || strings.Contains(out.String(), "node:") {
 		t.Fatalf("out %q", out.String())
+	}
+}
+
+func TestAptSign(t *testing.T) {
+	var s seen
+	env := map[string]string{"SESAME_URL": broker(t, &s).URL, "SESAME_HANDLE": "bh_mimic"}
+	dir := t.TempDir()
+	rel := filepath.Join(dir, "Release")
+	os.WriteFile(rel, []byte("Suite: mimic\n"), 0o644)
+	in, det := filepath.Join(dir, "InRelease"), filepath.Join(dir, "Release.gpg")
+
+	code, out, errs := sesame(t, env, "apt-sign", "apt-signing-key", "--release", rel, "--inrelease", in, "--release-gpg", det)
+	if code != 0 || !strings.Contains(out, "signed suite mimic with A6D2") {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	if got, _ := base64.StdEncoding.DecodeString(s.body["release"].(string)); string(got) != "Suite: mimic\n" {
+		t.Fatalf("sent release %q", got)
+	}
+	if b, _ := os.ReadFile(in); string(b) != "-----BEGIN PGP SIGNED MESSAGE-----\nIN" {
+		t.Fatalf("InRelease = %q", b)
+	}
+	if b, _ := os.ReadFile(det); string(b) != "-----BEGIN PGP SIGNATURE-----\nDET" {
+		t.Fatalf("Release.gpg = %q", b)
+	}
+
+	// A refusal writes nothing.
+	os.Remove(in)
+	os.Remove(det)
+	code, _, errs = sesame(t, env, "apt-sign", "other", "--release", rel, "--inrelease", in, "--release-gpg", det)
+	if code != 1 || !strings.Contains(errs, "may not sign") {
+		t.Fatalf("refusal: code %d err %q", code, errs)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("files after a refusal: %v", entries)
+	}
+	if code, _, _ := sesame(t, env, "apt-sign", "apt-signing-key", "--release", rel); code == 0 {
+		t.Fatal("missing outputs accepted")
+	}
+}
+
+// testAgent serves an ssh-agent holding one P-256 key on a socket short enough for macOS.
+func testAgent(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ring := agent.NewKeyring()
+	if err := ring.Add(agent.AddedKey{PrivateKey: k}); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { agent.ServeAgent(ring, c); c.Close() }()
+		}
+	}()
+	return sock
+}
+
+func TestBreakGlassSignsThroughTheAgent(t *testing.T) {
+	var s seen
+	url := broker(t, &s).URL
+	if code, _, _ := sesame(t, map[string]string{"SESAME_URL": url}, "aws", "apt-publisher"); code != 0 || s.stepUp != "" {
+		t.Fatalf("a request without --break-glass carries a step-up: %q", s.stepUp)
+	}
+	code, _, errs := sesame(t, map[string]string{"SESAME_URL": url, "SSH_AUTH_SOCK": testAgent(t)}, "aws", "apt-publisher", "--break-glass")
+	if code != 0 || s.stepUp == "" {
+		t.Fatalf("code %d err %q, step-up %q", code, errs, s.stepUp)
+	}
+	code, _, errs = sesame(t, map[string]string{"SESAME_URL": url}, "get", "apt-signing-key", "--break-glass")
+	if code != 1 || !strings.Contains(errs, "no ssh-agent") {
+		t.Fatalf("no agent: code %d err %q", code, errs)
+	}
+}
+
+func TestDurationOutOfInt32Refused(t *testing.T) {
+	var s seen
+	env := map[string]string{"SESAME_URL": broker(t, &s).URL}
+	for _, d := range []string{"-1", "4294968196"} {
+		s.body = nil
+		if code, _, _ := sesame(t, env, "aws", "apt-publisher", "--duration", d); code != 1 || s.body != nil {
+			t.Fatalf("--duration %s: code %d, sent %v", d, code, s.body)
+		}
 	}
 }

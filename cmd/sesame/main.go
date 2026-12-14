@@ -13,12 +13,16 @@ import (
 	"github.com/Les-Sherpas/sesame/internal/client"
 )
 
-var version = "dev"
+// version and commit are stamped by the release build (-X main.version, -X main.commit).
+// `sesame version` prints the version alone: the golden image provisioning compares it.
+var version, commit = "dev", "unknown"
 
 const usage = `usage:
   sesame mint <repo> [--perm name=read|write]...
   sesame aws <role> [--export] [--duration seconds]
   sesame get <static-name>
+  sesame apt-sign <key> --release <path> --inrelease <out> --release-gpg <out>
+     (mint, aws, get and apt-sign take --break-glass: an operator's step-up, see README)
   sesame whoami
   sesame keygen <private-key-file>
   sesame ls [--registry path]
@@ -26,8 +30,8 @@ const usage = `usage:
   sesame admin handle issue|revoke <client> [--registry path]
   sesame admin material set <slot> [--registry path]     (value on stdin)
   sesame admin reload
-  sesame proxy --hostname name [--authkey-file f] [--consume-authkey] [--ephemeral] [--state-dir d] [--listen addr]
-  sesame version
+  sesame proxy --hostname name [--authkey-file f] [--consume-authkey] [--ephemeral] [--state-dir d] [--listen addr] [--target host:port [--plain]]
+  sesame version [--commit]
 
 environment:
   SESAME_URL     broker URL (default: the tailnet name)
@@ -49,10 +53,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	}
 	var err error
 	switch args[0] {
-	case "mint", "aws", "get", "whoami":
+	case "mint", "aws", "get", "apt-sign", "whoami":
 		var c *client.Client
 		if c, err = client.FromEnv(getenv); err == nil {
-			err = brokerCommand(ctx, c, args, stdout)
+			err = brokerCommand(ctx, c, args, getenv, stdout)
 		}
 	case "keygen":
 		err = cmdKeygen(args[1:], stdout)
@@ -65,7 +69,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	case "proxy":
 		err = cmdProxy(ctx, args[1:], stderr)
 	case "version":
-		fmt.Fprintln(stdout, version)
+		if len(args) > 1 && args[1] == "--commit" {
+			fmt.Fprintln(stdout, commit)
+		} else {
+			fmt.Fprintln(stdout, version)
+		}
 	default:
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -77,14 +85,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	return 0
 }
 
-func brokerCommand(ctx context.Context, c *client.Client, args []string, stdout io.Writer) error {
+func brokerCommand(ctx context.Context, c *client.Client, args []string, getenv func(string) string, stdout io.Writer) error {
 	switch args[0] {
 	case "mint":
-		return cmdMint(ctx, c, args[1:], stdout)
+		return cmdMint(ctx, c, args[1:], getenv, stdout)
 	case "aws":
-		return cmdAWS(ctx, c, args[1:], stdout)
+		return cmdAWS(ctx, c, args[1:], getenv, stdout)
 	case "get":
-		return cmdGet(ctx, c, args[1:], stdout)
+		return cmdGet(ctx, c, args[1:], getenv, stdout)
+	case "apt-sign":
+		return cmdAptSign(ctx, c, args[1:], getenv, stdout)
 	default:
 		return cmdWhoami(ctx, c, stdout)
 	}

@@ -24,21 +24,27 @@ func TestCheckTailnet(t *testing.T) {
 func TestDefaultURLConnectsOnlyInsideTheTailnet(t *testing.T) {
 	// A broker look-alike on a non-tailnet address: what a hostile network's resolver
 	// would point the default name at.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"addr":"a"}`))
-	}))
+	})
+	tlsSrv := httptest.NewTLSServer(handler)
+	t.Cleanup(tlsSrv.Close)
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
 	c, err := FromEnv(func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.BaseURL != DefaultURL {
+	if c.BaseURL != "https://sesame.nodes.sherpas.com" {
 		t.Fatalf("default URL = %s", c.BaseURL)
 	}
-	c.BaseURL = srv.URL // same guarded transport, resolved to 127.0.0.1
-	if _, err := c.WhoAmI(context.Background()); err == nil || !strings.Contains(err.Error(), "outside the tailnet") {
-		t.Fatalf("guarded default reached %s: err = %v", srv.URL, err)
+	// Same guarded transport, resolved to 127.0.0.1: refused before any TLS handshake.
+	for _, u := range []string{tlsSrv.URL, srv.URL} {
+		c.BaseURL = u
+		if _, err := c.WhoAmI(context.Background()); err == nil || !strings.Contains(err.Error(), "outside the tailnet") {
+			t.Fatalf("guarded default reached %s: err = %v", u, err)
+		}
 	}
 
 	explicit, err := FromEnv(func(k string) string {

@@ -4,7 +4,7 @@
 # (scripts/attest-release.sh; consumers check them with scripts/verify-release.sh).
 # Kaniko, not buildx: buildx's plugin runs privileged (see sherpas-flock .woodpecker/image.yaml).
 # Credentials come from the credential broker (client sesame, secret sesame_client, exposed on
-# tag events only): the sesame-only ghcr.io write PAT of the machine user
+# tag events only) in the two steps that use them: the sesame-only ghcr.io write PAT of the machine user
 # sherpas-sesame-publisher (static sesame-packages-write), the AWS role sesame-signer (kms:Sign
 # on alias/sesame-release-signing) and a contents=write token for the release.
 when:
@@ -14,51 +14,47 @@ when:
 labels:
   platform: linux/amd64
 
+# Credentials never touch the workspace or a log: kaniko builds each image to a tarball
+# without pushing (it needs no credential: every base image is public), and the attest
+# step, which alone holds the ghcr.io write PAT (in its own container's temporary
+# DOCKER_CONFIG), pushes the tarballs, signs the digests crane push returned and attaches
+# the SBOMs and provenance. No step prints a fetched credential: tokens go through pipes
+# and environment variables only, and nothing here runs with `set -x` (Woodpecker masks
+# its own secrets, not values fetched from the broker at run time).
 steps:
-  # The kaniko plugin has no shell to run sesame: this step writes the ghcr.io credential to
-  # .sesame/kaniko.env, which the plugin's env_file setting exports (PLUGIN_USERNAME,
-  # PLUGIN_PASSWORD) before it logs in. .dockerignore keeps .sesame out of the build context.
   - name: sesame
     image: ghcr.io/les-sherpas/sesame@sha256:079106a3c0a67341c0f320b150f67b3090f470ff0231f0321cc2e94d54afed2c
-    environment:
-      SESAME_URL: http://172.17.0.1:1055
-      SESAME_HANDLE:
-        from_secret: sesame_client
     commands:
-      - mkdir -p .sesame && cp /usr/local/bin/sesame .sesame/sesame
-      - password="$(sesame get sesame-packages-write)"
-      - printf 'PLUGIN_USERNAME=sherpas-sesame-publisher\nPLUGIN_PASSWORD=%s\n' "$password" > .sesame/kaniko.env
+      - mkdir -p .sesame dist
+      - cp /usr/local/bin/sesame .sesame/sesame
 
   - name: broker image
     image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
     settings:
-      registry: ghcr.io
-      repo: les-sherpas/sesame-broker
-      tags: ${CI_COMMIT_TAG}
+      dry_run: true
       target: broker
-      env_file: .sesame/kaniko.env
+      build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
+      extra_opts: "--destination=ghcr.io/les-sherpas/sesame-broker:${CI_COMMIT_TAG} --tar-path=${CI_WORKSPACE}/dist/sesame-broker.tar"
 
   - name: sesame image
     image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
     settings:
-      registry: ghcr.io
-      repo: les-sherpas/sesame
-      tags: ${CI_COMMIT_TAG}
+      dry_run: true
       target: sesame
-      build_args: VERSION=${CI_COMMIT_TAG}
-      env_file: .sesame/kaniko.env
+      build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
+      extra_opts: "--destination=ghcr.io/les-sherpas/sesame:${CI_COMMIT_TAG} --tar-path=${CI_WORKSPACE}/dist/sesame.tar"
 
   - name: darwin binary
     image: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+    environment:
+      GOTOOLCHAIN: local
     commands:
-      - rm -f .sesame/kaniko.env
-      - mkdir -p dist
-      - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=$CI_COMMIT_TAG" -o dist/sesame-darwin-arm64 ./cmd/sesame
+      - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=$CI_COMMIT_TAG -X main.commit=$CI_COMMIT_SHA" -o dist/sesame-darwin-arm64 ./cmd/sesame
       - (cd dist && sha256sum sesame-darwin-arm64 > SHA256SUMS && cat SHA256SUMS)
 
-  # Signs both image digests and the darwin binary, and attaches their SBOMs and provenance.
-  # The registry login and the AWS credentials stay in this step's container, outside the
-  # workspace.
+  # Pushes both image tarballs, then signs the two digests and the darwin binary, and
+  # attaches their SBOMs and provenance. The registry login and the AWS credentials stay
+  # in this step's container, outside the workspace.
   - name: attest
     image: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
     environment:

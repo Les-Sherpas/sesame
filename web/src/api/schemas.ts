@@ -21,10 +21,20 @@ const permissions = z.record(z.string().min(1), permissionLevelSchema);
 /** The registry's wildcard: a grant on every repository, role or secret. */
 export const WILDCARD = '*';
 
+/** Set on an operator's break_glass entries: granted only to a request signed by a step-up key. */
+const breakGlass = { break_glass: z.literal(true).optional() };
+
 const grantSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('github'), repo: name, permissions }),
-  z.strictObject({ type: z.literal('aws'), role: name }),
-  z.strictObject({ type: z.literal('static'), name }),
+  z.strictObject({ type: z.literal('github'), repo: name, permissions, ...breakGlass }),
+  z.strictObject({ type: z.literal('aws'), role: name, ...breakGlass }),
+  z.strictObject({ type: z.literal('static'), name, ...breakGlass }),
+  // The broker signs apt Release files of these suites with the gpg-key static secret `name`.
+  z.strictObject({
+    type: z.literal('apt_sign'),
+    name,
+    suites: z.array(name).min(1),
+    ...breakGlass,
+  }),
 ]);
 export type Grant = z.output<typeof grantSchema>;
 
@@ -57,6 +67,8 @@ const clientSchema = z.discriminatedUnion('kind', [
     headscale_login: name,
     // The devices the operator is pinned to ("nodekey:<hex>"); empty means refused everywhere.
     node_keys: z.array(name).optional(),
+    // SHA256 fingerprints of the hardware-held keys that unlock break_glass.
+    step_up_keys: z.array(name).optional(),
   }),
   z.strictObject({
     ...clientBase,
