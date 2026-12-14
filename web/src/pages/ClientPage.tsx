@@ -47,8 +47,20 @@ export function ClientPage() {
               <>
                 <dt className="text-zinc-500">Headscale login</dt>
                 <dd className="font-mono">{client.headscale_login}</dd>
-                <dt className="text-zinc-500">authenticates by</dt>
-                <dd>its laptop&apos;s tailnet identity, no bearer</dd>
+                <dt className="text-zinc-500">pinned devices</dt>
+                <dd>
+                  {client.node_keys?.length ? (
+                    <ul className="space-y-1">
+                      {client.node_keys.map((k) => (
+                        <li key={k} className="font-mono text-xs break-all">
+                          {k}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <Badge tone="bad">none: the broker refuses this operator</Badge>
+                  )}
+                </dd>
               </>
             ) : (
               <>

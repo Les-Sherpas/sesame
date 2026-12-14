@@ -32,6 +32,16 @@ func main() {
 	}
 }
 
+// reloadEvent names the snapshot in service: its digest and how many handles it admits.
+func reloadEvent(event, reason string, s *material.Snapshot) audit.Event {
+	e := audit.Event{Event: event, Reason: reason}
+	if s != nil {
+		n := len(s.Handles)
+		e.Digest, e.Handles = s.Digest, &n
+	}
+	return e
+}
+
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -54,7 +64,7 @@ func run() error {
 		return fmt.Errorf("initial load: %w", err)
 	}
 	store.Set(snap)
-	log.Log(audit.Event{Event: "reload", Reason: "start"})
+	log.Log(reloadEvent("reload", "start", snap))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -90,12 +100,14 @@ func run() error {
 
 	// Kubelet re-projects a changed Secret within about 90 s; a 5 s poll keeps the
 	// whole path (association run, kubelet sync, reload) inside 2 minutes.
-	go material.Watch(ctx, policyDir, runtimeDir, 5*time.Second, store, func(_ *material.Snapshot, err error) {
+	// A failed reload still serves the handles it read (see material.Reload): its
+	// event carries the digest and handle count now in service.
+	go material.Watch(ctx, policyDir, runtimeDir, 5*time.Second, store, func(s *material.Snapshot, err error) {
 		if err != nil {
-			log.Log(audit.Event{Event: "reload_failed", Reason: err.Error()})
+			log.Log(reloadEvent("reload_failed", err.Error(), s))
 			return
 		}
-		log.Log(audit.Event{Event: "reload", Reason: "mounted files changed"})
+		log.Log(reloadEvent("reload", "mounted files changed", s))
 	})
 
 	owner := env("GITHUB_OWNER", "Les-Sherpas")

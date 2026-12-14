@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +26,10 @@ const (
 	Prefix      = "/sherpas/sesame/"
 	Association = "sherpas-apps-create-sesame-secrets"
 	Owner       = "Les-Sherpas"
+	// DefaultKMSKeyID encrypts every parameter under Prefix. PutParameter without a
+	// KeyId re-encrypts an overwritten SecureString under aws/ssm, which every role
+	// with ssm:GetParameter in the account can decrypt.
+	DefaultKMSKeyID = "alias/sherpas-sesame"
 )
 
 var fixedSlots = []string{"app/pem", "aws/key", "headscale/broker", "headscale/woodpecker-hosts", "headscale/woodpecker-vms"}
@@ -43,6 +46,8 @@ type Admin struct {
 	Registry *registry.Registry
 	Rand     io.Reader
 	Out      io.Writer
+	// KMSKeyID is the KeyId of every PutParameter; put refuses to write without one.
+	KMSKeyID string
 }
 
 func HandleParam(client string) string { return Prefix + "handles/" + registry.SSMName(client) }
@@ -145,8 +150,9 @@ func (a *Admin) checkSlot(slot string, value []byte) (types.ParameterTier, error
 	}
 	switch slot {
 	case "app/pem":
-		if block, _ := pem.Decode(value); block == nil {
-			return "", errors.New("app/pem: stdin is not a PEM block")
+		// The broker's own parser: a key it cannot sign with would fail its reload.
+		if _, err := material.ParseRSA(value); err != nil {
+			return "", fmt.Errorf("app/pem: %w", err)
 		}
 	case "aws/key":
 		var k material.AWSKey
@@ -158,7 +164,13 @@ func (a *Admin) checkSlot(slot string, value []byte) (types.ParameterTier, error
 }
 
 func (a *Admin) put(ctx context.Context, name, value string, tier types.ParameterTier) error {
-	in := &ssm.PutParameterInput{Name: aws.String(name), Value: aws.String(value), Overwrite: aws.Bool(true)}
+	if a.KMSKeyID == "" {
+		return fmt.Errorf("ssm put %s: no KMS key id: the parameter would be re-encrypted under aws/ssm", name)
+	}
+	in := &ssm.PutParameterInput{
+		Name: aws.String(name), Value: aws.String(value), Overwrite: aws.Bool(true),
+		Type: types.ParameterTypeSecureString, KeyId: aws.String(a.KMSKeyID),
+	}
 	if tier != "" {
 		in.Tier = tier
 	}

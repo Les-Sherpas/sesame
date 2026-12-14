@@ -8,7 +8,7 @@ labels:
 
 steps:
   - name: web
-    image: node:26-bookworm-slim
+    image: node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
     directory: web
     commands:
       - npm install -g pnpm@12.23.0
@@ -17,7 +17,7 @@ steps:
       - pnpm build
 
   - name: test
-    image: golang:1-bookworm
+    image: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
     commands:
       - go vet ./...
       - go test -race ./...

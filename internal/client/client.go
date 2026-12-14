@@ -57,12 +57,13 @@ type Secret struct {
 }
 
 type WhoAmI struct {
-	Addr   string   `json:"addr"`
-	Node   string   `json:"node"`
-	Tags   []string `json:"tags"`
-	Login  string   `json:"login"`
-	Client string   `json:"client"`
-	Denied string   `json:"denied"`
+	Addr    string   `json:"addr"`
+	Node    string   `json:"node"`
+	NodeKey string   `json:"node_key"`
+	Tags    []string `json:"tags"`
+	Login   string   `json:"login"`
+	Client  string   `json:"client"`
+	Denied  string   `json:"denied"`
 }
 
 func (c *Client) GitHubToken(ctx context.Context, repo string, perms map[string]string) (*GitHubToken, error) {

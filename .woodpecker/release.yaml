@@ -26,7 +26,7 @@ steps:
       - printf 'PLUGIN_USERNAME=loup-peluso\nPLUGIN_PASSWORD=%s\n' "$password" > .sesame/kaniko.env
 
   - name: broker image
-    image: woodpeckerci/plugin-kaniko:2.3.5
+    image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
     settings:
       registry: ghcr.io
       repo: les-sherpas/sesame-broker
@@ -35,7 +35,7 @@ steps:
       env_file: .sesame/kaniko.env
 
   - name: sesame image
-    image: woodpeckerci/plugin-kaniko:2.3.5
+    image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
     settings:
       registry: ghcr.io
       repo: les-sherpas/sesame
@@ -45,7 +45,7 @@ steps:
       env_file: .sesame/kaniko.env
 
   - name: darwin binary
-    image: golang:1-bookworm
+    image: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
     environment:
       SESAME_URL: http://172.17.0.1:1055
       SESAME_HANDLE:

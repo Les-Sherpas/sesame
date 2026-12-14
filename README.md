@@ -11,9 +11,12 @@ Registry: `machine-credentials.yaml` in `sherpas-infrastructure`. Deployment: `a
   `http://sesame/ui/` to registered operators. It reads `GET /v1/whoami` and `GET /v1/registry` (names,
   grants, rotation dates, what is loaded; never a credential or handle).
 
+An operator is admitted only from a device whose WireGuard node key its registry entry lists in
+`node_keys` (`nodekey:<64 hex>`); an operator with no `node_keys` is refused (`operator node not pinned`).
+
 ```bash
 go test -race ./...
-sesame whoami                                     # on a laptop in group:humans
+sesame whoami                                     # on a laptop in group:humans: prints the node key to pin in node_keys
 sesame mint homebrew-tap --perm contents=write    # prints a 1 h token
 ```
 

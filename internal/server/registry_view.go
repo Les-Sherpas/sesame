@@ -26,13 +26,14 @@ type registryResponse struct {
 	Registered     []registeredView   `json:"registered"`
 }
 
-// clientView holds headscale_login for an operator only, and handle_events and
+// clientView holds headscale_login and node_keys (public WireGuard keys) for an operator only, and handle_events and
 // handle_loaded for a CI client only.
 type clientView struct {
 	Name           string      `json:"name"`
 	Kind           string      `json:"kind"`
 	Owner          string      `json:"owner,omitempty"`
 	HeadscaleLogin string      `json:"headscale_login,omitempty"`
+	NodeKeys       []string    `json:"node_keys,omitempty"`
 	HandleEvents   []string    `json:"handle_events,omitempty"`
 	HandleLoaded   *bool       `json:"handle_loaded,omitempty"`
 	Allow          []grantView `json:"allow"`
@@ -112,7 +113,7 @@ func buildRegistryView(snap *material.Snapshot, now time.Time) registryResponse 
 	for _, c := range reg.Clients {
 		v := clientView{Name: c.Name, Kind: c.Kind, Owner: c.Owner, Allow: make([]grantView, 0, len(c.Allow))}
 		if c.Kind == registry.KindOperator {
-			v.HeadscaleLogin = c.HeadscaleLogin
+			v.HeadscaleLogin, v.NodeKeys = c.HeadscaleLogin, slices.Clone(c.NodeKeys)
 		} else {
 			loaded := handled[c.Name]
 			v.HandleEvents, v.HandleLoaded = slices.Clone(c.HandleEvents), &loaded

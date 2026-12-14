@@ -34,6 +34,8 @@ var (
 	clientName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(:pr)?$`)
 	plainName  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	repoName   = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	// A WireGuard node public key as tailscale's key.NodePublic.String() prints it.
+	nodeKey = regexp.MustCompile(`^nodekey:[0-9a-f]{64}$`)
 	// Events a push handle may carry. pull_request belongs to the :pr handle alone.
 	ciEvents = []string{"push", "manual", "tag", "cron", "deployment", "release"}
 )
@@ -46,12 +48,15 @@ type Registry struct {
 }
 
 type Client struct {
-	Name           string   `yaml:"name"`
-	Kind           string   `yaml:"kind"`
-	Owner          string   `yaml:"owner"`
-	HeadscaleLogin string   `yaml:"headscale_login"`
-	HandleEvents   []string `yaml:"handle_events"`
-	Allow          []Grant  `yaml:"allow"`
+	Name           string `yaml:"name"`
+	Kind           string `yaml:"kind"`
+	Owner          string `yaml:"owner"`
+	HeadscaleLogin string `yaml:"headscale_login"`
+	// NodeKeys pins an operator to its devices: the broker admits the operator only
+	// from a node whose key is listed. An operator with none is refused.
+	NodeKeys     []string `yaml:"node_keys"`
+	HandleEvents []string `yaml:"handle_events"`
+	Allow        []Grant  `yaml:"allow"`
 }
 
 type Grant struct {
@@ -240,6 +245,7 @@ func (r *Registry) validate() error {
 	}
 	names := map[string]bool{}
 	logins := map[string]bool{}
+	nodeKeys := map[string]string{}
 	for _, c := range r.Clients {
 		if err := c.validate(statics, roles); err != nil {
 			return fmt.Errorf("client %q: %w", c.Name, err)
@@ -253,6 +259,12 @@ func (r *Registry) validate() error {
 				return fmt.Errorf("client %q: headscale_login %q is already registered", c.Name, c.HeadscaleLogin)
 			}
 			logins[c.HeadscaleLogin] = true
+		}
+		for _, k := range c.NodeKeys {
+			if owner, dup := nodeKeys[k]; dup {
+				return fmt.Errorf("client %q: node key %s is already pinned to %q", c.Name, k, owner)
+			}
+			nodeKeys[k] = c.Name
 		}
 	}
 	return nil
@@ -298,6 +310,14 @@ func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool)
 	}
 	if !operator && c.HeadscaleLogin != "" {
 		return errors.New("only an operator has a headscale_login")
+	}
+	if !operator && len(c.NodeKeys) != 0 {
+		return errors.New("only an operator has node_keys")
+	}
+	for _, k := range c.NodeKeys {
+		if !nodeKey.MatchString(k) {
+			return fmt.Errorf("node_keys: %q must match %s", k, nodeKey)
+		}
 	}
 	for i, g := range c.Allow {
 		n := 0

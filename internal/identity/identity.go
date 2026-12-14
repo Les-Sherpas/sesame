@@ -15,13 +15,21 @@ import (
 	"github.com/Les-Sherpas/sesame/internal/registry"
 )
 
-const TagWoodpecker = "tag:woodpecker"
+const (
+	TagWoodpecker = "tag:woodpecker"
+	// ReasonNotPinned starts every refusal of an operator login from an unpinned device.
+	ReasonNotPinned = "operator node not pinned"
+)
 
 type Peer struct {
-	Addr  string   `json:"addr"`
-	Node  string   `json:"node"`
-	Tags  []string `json:"tags"`
-	Login string   `json:"login"`
+	Addr string `json:"addr"`
+	Node string `json:"node"`
+	// NodeKey is the node's WireGuard public key ("nodekey:<hex>"), which the tailnet
+	// proves on every packet: a Headscale API key can rename a node or its user, not
+	// forge another node's key.
+	NodeKey string   `json:"node_key,omitempty"`
+	Tags    []string `json:"tags"`
+	Login   string   `json:"login"`
 }
 
 // WhoIser is the slice of tsnet's LocalClient the broker uses.
@@ -37,6 +45,9 @@ func Lookup(ctx context.Context, w WhoIser, remoteAddr string) (Peer, error) {
 	p := Peer{Addr: remoteAddr}
 	if r.Node != nil {
 		p.Node, p.Tags = r.Node.Name, r.Node.Tags
+		if !r.Node.Key.IsZero() {
+			p.NodeKey = r.Node.Key.String()
+		}
 	}
 	// A tagged node's user profile is a placeholder, never a person.
 	if len(p.Tags) == 0 && r.UserProfile != nil {
@@ -77,6 +88,14 @@ func Resolve(p Peer, authorization string, snap *material.Snapshot) (*registry.C
 	c, ok := snap.Registry.OperatorByLogin(p.Login)
 	if !ok {
 		return nil, &Denied{http.StatusForbidden, fmt.Sprintf("login %q is not a registered operator", p.Login)}
+	}
+	// The login alone is a name anyone holding the Headscale API key can give a node:
+	// the operator is admitted only from a device whose node key it pins.
+	if len(c.NodeKeys) == 0 {
+		return nil, &Denied{http.StatusForbidden, ReasonNotPinned}
+	}
+	if p.NodeKey == "" || !slices.Contains(c.NodeKeys, p.NodeKey) {
+		return nil, &Denied{http.StatusForbidden, fmt.Sprintf("%s: node key %q is not in the node_keys of %s", ReasonNotPinned, p.NodeKey, c.Name)}
 	}
 	return c, nil
 }

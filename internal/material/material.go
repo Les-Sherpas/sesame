@@ -49,70 +49,119 @@ func HashHandle(handle string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Load reads the mounted files into a snapshot and fails on any file that does not
+// load: the broker refuses to start on material it cannot trust.
 func Load(policyDir, runtimeDir string) (*Snapshot, error) {
-	policy, err := readDir(policyDir)
+	s, err := Reload(nil, policyDir, runtimeDir)
 	if err != nil {
 		return nil, err
+	}
+	return s, nil
+}
+
+// Reload builds the snapshot to serve from the mounted files, loading each item on
+// its own so that one broken file never freezes the others. The handles are the
+// revocation path: they always come from the current handles.json, and a handles.json
+// that does not load (or a runtime directory that cannot be read) leaves no handle
+// at all. Any other item that fails keeps its value from prev. The error joins every
+// failure; the snapshot is nil only when prev is nil and the registry did not load.
+func Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot, error) {
+	var errs []error
+	s := &Snapshot{Handles: map[string]string{}, Static: map[string]string{}, RotatedAt: map[string]time.Time{}}
+	policy, err := readDir(policyDir)
+	if err == nil {
+		s.Registry, err = registry.Parse(policy[RegistryFile])
+	}
+	if err != nil {
+		if prev == nil {
+			return nil, err
+		}
+		errs = append(errs, err)
+		s.Registry = prev.Registry
 	}
 	runtime, err := readDir(runtimeDir)
+	s.Digest = digest(policy, runtime)
 	if err != nil {
-		return nil, err
+		if prev != nil {
+			s.AppKey, s.AWSKey, s.Static, s.RotatedAt = prev.AppKey, prev.AWSKey, prev.Static, prev.RotatedAt
+		}
+		return s, errors.Join(append(errs, err)...)
 	}
-	reg, err := registry.Parse(policy[RegistryFile])
-	if err != nil {
-		return nil, err
-	}
-	s := &Snapshot{
-		Registry:  reg,
-		Handles:   map[string]string{},
-		Static:    map[string]string{},
-		RotatedAt: map[string]time.Time{},
-		Digest:    digest(policy, runtime),
+	keep := func(item string, err error, restore func(*Snapshot)) {
+		errs = append(errs, fmt.Errorf("%s: %w", item, err))
+		if prev != nil {
+			restore(prev)
+		}
 	}
 	if b, ok := runtime["app.pem"]; ok {
-		if s.AppKey, err = parseRSA(b); err != nil {
-			return nil, fmt.Errorf("app.pem: %w", err)
+		if s.AppKey, err = ParseRSA(b); err != nil {
+			keep("app.pem", err, func(p *Snapshot) { s.AppKey = p.AppKey })
 		}
 	}
 	if b, ok := runtime["aws.json"]; ok {
-		var k AWSKey
-		if json.Unmarshal(b, &k) != nil || k.AccessKeyID == "" || k.SecretAccessKey == "" {
-			return nil, errors.New(`aws.json: want {"access_key_id":…,"secret_access_key":…}`)
+		if s.AWSKey, err = parseAWSKey(b); err != nil {
+			keep("aws.json", err, func(p *Snapshot) { s.AWSKey = p.AWSKey })
 		}
-		s.AWSKey = &k
 	}
 	if b, ok := runtime["handles.json"]; ok {
-		if err := json.Unmarshal(b, &s.Handles); err != nil {
-			return nil, fmt.Errorf("handles.json: %w", err)
-		}
-		for hash, name := range s.Handles {
-			if _, err := hex.DecodeString(hash); err != nil || len(hash) != 64 {
-				return nil, fmt.Errorf("handles.json: the key for %q is not a SHA-256", name)
-			}
-			c, ok := reg.Client(name)
-			if !ok {
-				// The registry ConfigMap and this Secret are two volumes updated
-				// independently: a client just removed from the registry can still
-				// have a handle. Drop it; identity.Resolve answers 401 for it anyway.
-				delete(s.Handles, hash)
-				continue
-			}
-			if c.Kind == registry.KindOperator {
-				return nil, fmt.Errorf("handles.json: %q is an operator, not a CI client", name)
-			}
+		if s.Handles, err = parseHandles(b, s.Registry); err != nil {
+			errs = append(errs, fmt.Errorf("handles.json (every handle refused until it loads): %w", err))
+			s.Handles = map[string]string{}
 		}
 	}
 	if b, ok := runtime["static-meta.json"]; ok {
 		if err := json.Unmarshal(b, &s.RotatedAt); err != nil {
-			return nil, fmt.Errorf("static-meta.json: %w", err)
+			s.RotatedAt = map[string]time.Time{}
+			keep("static-meta.json", err, func(p *Snapshot) { s.RotatedAt = p.RotatedAt })
 		}
 	}
-	for _, st := range reg.StaticSecrets {
+	for _, st := range s.Registry.StaticSecrets {
 		if b, ok := runtime["static."+st.Name]; ok && string(b) != Placeholder {
 			s.Static[st.Name] = string(b)
 		}
 	}
-	return s, nil
+	return s, errors.Join(errs...)
+}
+
+func parseAWSKey(b []byte) (*AWSKey, error) {
+	// The decoder's own error can quote the secret's bytes: name the cause instead.
+	var k AWSKey
+	if json.Unmarshal(b, &k) != nil {
+		return nil, errors.New(`not a JSON object: want {"access_key_id":…,"secret_access_key":…}`)
+	}
+	if k.AccessKeyID == "" || k.SecretAccessKey == "" {
+		return nil, errors.New(`a field is missing or empty: want {"access_key_id":…,"secret_access_key":…}`)
+	}
+	return &k, nil
+}
+
+// parseHandles reads handles.json against the registry in service. Any invalid entry
+// rejects the whole file.
+func parseHandles(b []byte, reg *registry.Registry) (map[string]string, error) {
+	var handles map[string]string
+	if err := json.Unmarshal(b, &handles); err != nil {
+		return nil, err
+	}
+	if handles == nil {
+		handles = map[string]string{}
+	}
+	for hash, name := range handles {
+		if _, err := hex.DecodeString(hash); err != nil || len(hash) != 64 {
+			return nil, fmt.Errorf("the key for %q is not a SHA-256", name)
+		}
+		c, ok := reg.Client(name)
+		if !ok {
+			// The registry ConfigMap and this Secret are two volumes updated
+			// independently: a client just removed from the registry can still
+			// have a handle. Drop it; identity.Resolve answers 401 for it anyway.
+			delete(handles, hash)
+			continue
+		}
+		if c.Kind == registry.KindOperator {
+			return nil, fmt.Errorf("%q is an operator, not a CI client", name)
+		}
+	}
+	return handles, nil
 }
 
 // readDir reads every visible regular file of dir. A Kubernetes volume holds a
@@ -169,7 +218,9 @@ func digest(policy, runtime map[string][]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func parseRSA(b []byte) (*rsa.PrivateKey, error) {
+// ParseRSA reads the GitHub App private key the broker signs with; `sesame admin
+// material set app/pem` checks a new key with it before writing it to SSM.
+func ParseRSA(b []byte) (*rsa.PrivateKey, error) {
 	block, _ := pem.Decode(b)
 	if block == nil {
 		return nil, errors.New("no PEM block")
@@ -193,8 +244,10 @@ type Store struct{ p atomic.Pointer[Snapshot] }
 func (s *Store) Get() *Snapshot  { return s.p.Load() }
 func (s *Store) Set(v *Snapshot) { s.p.Store(v) }
 
-// Watch reloads the files every interval. A load that fails is reported and the
-// last good snapshot stays in service; an unchanged digest reports nothing.
+// Watch reloads the files every interval (see Reload) and reports each snapshot it
+// puts in service. A reload with a failing item still puts its snapshot in service,
+// so a revocation is never held back, and is reported with its error on every tick
+// until the files are fixed; a clean reload with an unchanged digest reports nothing.
 func Watch(ctx context.Context, policyDir, runtimeDir string, every time.Duration, s *Store, report func(*Snapshot, error)) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -204,15 +257,16 @@ func Watch(ctx context.Context, policyDir, runtimeDir string, every time.Duratio
 			return
 		case <-t.C:
 		}
-		next, err := Load(policyDir, runtimeDir)
-		if err != nil {
+		cur := s.Get()
+		next, err := Reload(cur, policyDir, runtimeDir)
+		if next == nil {
 			report(nil, err)
 			continue
 		}
-		if cur := s.Get(); cur != nil && cur.Digest == next.Digest {
+		if err == nil && cur != nil && cur.Digest == next.Digest {
 			continue
 		}
 		s.Set(next)
-		report(next, nil)
+		report(next, err)
 	}
 }

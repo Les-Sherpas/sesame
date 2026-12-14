@@ -3,8 +3,13 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -93,7 +98,7 @@ func setup(t *testing.T) (*Admin, *fakeSSM, *woodpecker) {
 	t.Cleanup(srv.Close)
 	s := &fakeSSM{}
 	return &Admin{
-		SSM: s, Registry: reg, Rand: rand.Reader, Out: &bytes.Buffer{},
+		SSM: s, Registry: reg, Rand: rand.Reader, Out: &bytes.Buffer{}, KMSKeyID: DefaultKMSKeyID,
 		WP: &Woodpecker{BaseURL: srv.URL, Token: "wp-token", HTTP: srv.Client()},
 	}, s, wp
 }
@@ -206,5 +211,71 @@ func TestSetMaterial(t *testing.T) {
 	}
 	if len(s.puts) != 2 {
 		t.Fatalf("refused slots must write nothing: %d puts", len(s.puts))
+	}
+}
+
+func TestSetMaterialAppPEMIsAnRSAKey(t *testing.T) {
+	a, s, _ := setup(t)
+	rk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ek, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(ek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, block := range map[string]*pem.Block{
+		"EC key":                {Type: "PRIVATE KEY", Bytes: der},
+		"PEM block of garbage":  {Type: "RSA PRIVATE KEY", Bytes: []byte("not DER")},
+		"public key, not a key": {Type: "PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&rk.PublicKey)},
+	} {
+		if err := a.SetMaterial(context.Background(), "app/pem", pem.EncodeToMemory(block)); err == nil {
+			t.Fatalf("app/pem accepted a %s the broker cannot sign with", name)
+		}
+	}
+	if len(s.puts) != 0 {
+		t.Fatalf("a refused app/pem must write nothing: %d puts", len(s.puts))
+	}
+	key := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rk)})
+	if err := a.SetMaterial(context.Background(), "app/pem", key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Contract 2: an overwrite without KeyId re-encrypts the parameter under aws/ssm.
+func TestEveryPutIsEncryptedUnderTheSesameKey(t *testing.T) {
+	a, s, _ := setup(t)
+	ctx := context.Background()
+	if err := a.IssueHandle(ctx, "sherpas-api"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RevokeHandle(ctx, "sherpas-api"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetMaterial(ctx, "static/github-packages-read", []byte("ghp_x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetMaterial(ctx, "headscale/broker", []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.puts) != 4 {
+		t.Fatalf("puts = %d, want 4", len(s.puts))
+	}
+	for _, p := range s.puts {
+		if aws.ToString(p.KeyId) != "alias/sherpas-sesame" || p.Type != types.ParameterTypeSecureString {
+			t.Fatalf("put %s: KeyId %q type %q", aws.ToString(p.Name), aws.ToString(p.KeyId), p.Type)
+		}
+	}
+	a.KMSKeyID = "alias/other"
+	if err := a.SetMaterial(ctx, "headscale/broker", []byte("k")); err != nil || aws.ToString(s.puts[4].KeyId) != "alias/other" {
+		t.Fatalf("override: %v", err)
+	}
+	a.KMSKeyID = ""
+	if err := a.SetMaterial(ctx, "headscale/broker", []byte("k")); err == nil || len(s.puts) != 5 {
+		t.Fatal("a put without a KMS key id must be refused before it reaches SSM")
 	}
 }

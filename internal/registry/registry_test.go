@@ -30,6 +30,21 @@ func TestLoadValid(t *testing.T) {
 	if _, ok := r.OperatorByLogin("oh-my-pi"); ok {
 		t.Fatal("a ci client must not resolve as an operator")
 	}
+	if c, _ := r.OperatorByLogin("loup"); len(c.NodeKeys) != 1 || c.NodeKeys[0] != "nodekey:41a2aef0edb2533d56636dd40a3d2c1f8c5f52eb9f98d68d5a09e25f28dc3122" {
+		t.Fatalf("node_keys = %v", c.NodeKeys)
+	}
+}
+
+func TestOperatorWithoutNodeKeysParses(t *testing.T) {
+	// Optional at parse time: the broker refuses such an operator at request time.
+	r, err := Parse([]byte(base + `
+  - { name: o, kind: operator, headscale_login: x, allow: [] }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := r.OperatorByLogin("x"); len(c.NodeKeys) != 0 {
+		t.Fatalf("node_keys = %v", c.NodeKeys)
+	}
 }
 
 const base = `
@@ -81,6 +96,21 @@ func TestRejects(t *testing.T) {
   - { name: a, kind: ci-repo, handle_events: [push], allow: [], extra: 1 }`,
 		"unknown kind": `
   - { name: a, kind: robot, allow: [] }`,
+		"node_keys outside operator": `
+  - { name: a, kind: ci-repo, handle_events: [push], node_keys: ["nodekey:` + strings.Repeat("ab", 32) + `"], allow: [] }`,
+		"node key without prefix": `
+  - { name: o, kind: operator, headscale_login: x, node_keys: ["` + strings.Repeat("ab", 32) + `"], allow: [] }`,
+		"node key too short": `
+  - { name: o, kind: operator, headscale_login: x, node_keys: ["nodekey:` + strings.Repeat("ab", 31) + `"], allow: [] }`,
+		"node key uppercase hex": `
+  - { name: o, kind: operator, headscale_login: x, node_keys: ["nodekey:` + strings.Repeat("AB", 32) + `"], allow: [] }`,
+		"machine key, not node key": `
+  - { name: o, kind: operator, headscale_login: x, node_keys: ["mkey:` + strings.Repeat("ab", 32) + `"], allow: [] }`,
+		"duplicate node key": `
+  - { name: o, kind: operator, headscale_login: x, node_keys: ["nodekey:` + strings.Repeat("ab", 32) + `", "nodekey:` + strings.Repeat("ab", 32) + `"], allow: [] }`,
+		"node key pinned to two operators": `
+  - { name: o1, kind: operator, headscale_login: x, node_keys: ["nodekey:` + strings.Repeat("ab", 32) + `"], allow: [] }
+  - { name: o2, kind: operator, headscale_login: y, node_keys: ["nodekey:` + strings.Repeat("ab", 32) + `"], allow: [] }`,
 	}
 	for name, clients := range cases {
 		t.Run(name, func(t *testing.T) {

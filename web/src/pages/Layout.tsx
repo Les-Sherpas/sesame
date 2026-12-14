@@ -68,6 +68,8 @@ export function Layout() {
             <dd className="font-mono">{whoami.self.node}</dd>
             <dt className="text-zinc-500">login</dt>
             <dd className="font-mono">{whoami.self.login || '—'}</dd>
+            <dt className="text-zinc-500">node key</dt>
+            <dd className="font-mono text-xs break-all">{whoami.self.node_key ?? '—'}</dd>
             <dt className="text-zinc-500">tags</dt>
             <dd className="font-mono">{whoami.self.tags.join(', ') || '—'}</dd>
           </dl>

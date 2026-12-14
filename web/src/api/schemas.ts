@@ -35,7 +35,13 @@ const clientBase = { name, owner: z.string().min(1).optional(), allow: z.array(g
 
 /** An operator is a person on the tailnet; a CI client is a repository's broker handle. */
 const clientSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ ...clientBase, kind: z.literal('operator'), headscale_login: name }),
+  z.strictObject({
+    ...clientBase,
+    kind: z.literal('operator'),
+    headscale_login: name,
+    // The devices the operator is pinned to ("nodekey:<hex>"); empty means refused everywhere.
+    node_keys: z.array(name).optional(),
+  }),
   z.strictObject({
     ...clientBase,
     kind: z.enum(['ci-repo', 'ci-repo-pr']),
@@ -88,6 +94,7 @@ export type Registry = z.output<typeof registrySchema>;
 const peer = {
   addr: z.string(),
   node: z.string(),
+  node_key: z.string().optional(),
   // A person's node has no tags: Go encodes the nil slice as null.
   tags: z
     .array(name)
@@ -99,8 +106,8 @@ const peer = {
 /** GET /v1/whoami: how the broker sees the caller, and why it would refuse it. */
 export const whoamiSchema = z
   .union([z.strictObject({ ...peer, client: name }), z.strictObject({ ...peer, denied: name })])
-  .transform(({ addr, node, tags, login, ...verdict }) => {
-    const self = { addr, node, tags, login };
+  .transform(({ addr, node, node_key, tags, login, ...verdict }) => {
+    const self = { addr, node, node_key, tags, login };
     return 'client' in verdict
       ? { status: 'admitted' as const, self, client: verdict.client }
       : { status: 'denied' as const, self, reason: verdict.denied };
