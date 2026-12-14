@@ -47,9 +47,11 @@ export type Client = z.output<typeof clientSchema>;
 
 const staticSecretSchema = z.strictObject({
   name,
-  kind: name,
-  scopes: z.array(name),
-  owner: name,
+  // The registry does not require kind, owner or scopes of a static secret: the broker
+  // sends "" and [] for what is missing, and the UI must still render it.
+  kind: z.string(),
+  scopes: z.array(z.string()),
+  owner: z.string(),
   rotate_by: day,
   breached: z.boolean(),
   loaded: z.boolean(),

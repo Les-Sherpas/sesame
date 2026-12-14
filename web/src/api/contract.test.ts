@@ -51,6 +51,11 @@ describe('broker contract', () => {
     expect(registrySchema.safeParse({ ...registry, clients: [broken] }).success).toBe(false);
   });
 
+  it('accepts a static secret the registry lets through without kind, owner or scopes', () => {
+    const bare = { ...registry.static_secrets[0], kind: '', owner: '', scopes: [] };
+    expect(registrySchema.safeParse({ ...registry, static_secrets: [bare] }).success).toBe(true);
+  });
+
   it('round-trips timestamps through the codec', () => {
     const reg = registrySchema.parse(registry);
     expect(registrySchema.encode(reg).generated_at).toBe('2027-06-15T09:30:00.000Z');

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Les-Sherpas/sesame/internal/material"
 )
 
 // The golden files are the contract with the web UI: web/src/api/contract.test.ts
@@ -69,7 +71,11 @@ func TestRegistryView(t *testing.T) {
 	}
 	body := rec.Body.String()
 	// Material values, handles and their hashes never leave the broker.
-	for _, secret := range []string{"P12_SECRET", "PAT_SECRET", "AKIA", "bh_omp", "9f86d081884c7d659a2f", "PRIVATE KEY"} {
+	for _, secret := range []string{
+		"P12_SECRET", "PAT_SECRET", "AKIA", "bh_omp", "bh_pr", "PRIVATE KEY",
+		material.HashHandle("bh_omp"), material.HashHandle("bh_pr"),
+		"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", // the full snapshot digest
+	} {
 		if strings.Contains(body, secret) {
 			t.Errorf("registry view leaks %q", secret)
 		}
