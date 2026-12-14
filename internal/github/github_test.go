@@ -78,3 +78,36 @@ func TestMint(t *testing.T) {
 		t.Fatalf("err = %v, want HTTP 404 with GitHub's message", err)
 	}
 }
+
+// GitHub's answer is checked, not trusted: a token covering more than was asked is refused.
+func TestMintRefusesWiderToken(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, resp := range map[string]string{
+		"all repositories":      `{"token":"t","permissions":{"contents":"read"},"repository_selection":"all"}`,
+		"another repository":    `{"token":"t","permissions":{"contents":"read"},"repository_selection":"selected","repositories":[{"name":"other"}]}`,
+		"two repositories":      `{"token":"t","permissions":{"contents":"read"},"repository_selection":"selected","repositories":[{"name":"r"},{"name":"other"}]}`,
+		"write instead of read": `{"token":"t","permissions":{"contents":"write"},"repository_selection":"selected","repositories":[{"name":"r"}]}`,
+		"an extra permission":   `{"token":"t","permissions":{"contents":"read","issues":"write"},"repository_selection":"selected","repositories":[{"name":"r"}]}`,
+		"a missing permission":  `{"token":"t","permissions":{},"repository_selection":"selected","repositories":[{"name":"r"}]}`,
+		"no token":              `{"permissions":{"contents":"read"},"repository_selection":"selected","repositories":[{"name":"r"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					w.Write([]byte(`{"id":1}`))
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				w.Write([]byte(resp))
+			}))
+			defer srv.Close()
+			m := &Minter{BaseURL: srv.URL, Owner: "Les-Sherpas", AppID: 1, HTTP: srv.Client(), Now: time.Now}
+			if tok, err := m.Mint(context.Background(), key, "r", map[string]string{"contents": "read"}); err == nil {
+				t.Fatalf("accepted %+v", tok)
+			}
+		})
+	}
+}

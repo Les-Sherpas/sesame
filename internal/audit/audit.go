@@ -18,23 +18,40 @@ import (
 
 // Event values: grant, deny, error, whoami, reload, reload_failed, rotate_by_breach, heartbeat.
 type Event struct {
-	Time    time.Time         `json:"ts"`
-	Event   string            `json:"event"`
-	Peer    string            `json:"peer,omitempty"`
-	Node    string            `json:"node,omitempty"`
-	NodeKey string            `json:"node_key,omitempty"`
-	Tags    []string          `json:"tags,omitempty"`
-	Login   string            `json:"login,omitempty"`
-	Client  string            `json:"client,omitempty"`
-	Engine  string            `json:"engine,omitempty"`
-	Target  string            `json:"target,omitempty"`
-	Scope   map[string]string `json:"scope,omitempty"`
-	Status  int               `json:"status,omitempty"`
-	Reason  string            `json:"reason,omitempty"`
-	// Digest, RegistrySHA256 and Handles describe the snapshot a reload put in service.
-	Digest         string `json:"digest,omitempty"`
-	RegistrySHA256 string `json:"registry_sha256,omitempty"`
-	Handles        *int   `json:"handles,omitempty"`
+	Time    time.Time `json:"ts"`
+	Seq     uint64    `json:"seq"`
+	Prev    string    `json:"prev"`
+	Event   string    `json:"event"`
+	Request string    `json:"request_id,omitempty"`
+	Peer    string    `json:"peer,omitempty"`
+	Node    string    `json:"node,omitempty"`
+	NodeKey string    `json:"node_key,omitempty"`
+	Tags    []string  `json:"tags,omitempty"`
+	Login   string    `json:"login,omitempty"`
+	Client  string    `json:"client,omitempty"`
+	// StepUp is the fingerprint of the step-up key of a break-glass request.
+	StepUp string            `json:"step_up,omitempty"`
+	Engine string            `json:"engine,omitempty"`
+	Target string            `json:"target,omitempty"`
+	Scope  map[string]string `json:"scope,omitempty"`
+	Status int               `json:"status,omitempty"`
+	Reason string            `json:"reason,omitempty"`
+	// What a grant handed out, to tie it to the GitHub audit log or CloudTrail: the
+	// credential's expiry, the first 16 hex of SHA-256(token) for a GitHub token, the
+	// STS AssumedRoleId and session duration for AWS.
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	TokenSHA256     string     `json:"token_sha256,omitempty"`
+	AssumedRoleID   string     `json:"assumed_role_id,omitempty"`
+	DurationSeconds int32      `json:"duration_seconds,omitempty"`
+	// Digest, RegistrySHA256, Handles and the signing times describe the snapshot a
+	// reload put in service; Version and Commit the broker that started.
+	Digest           string     `json:"digest,omitempty"`
+	RegistrySHA256   string     `json:"registry_sha256,omitempty"`
+	Handles          *int       `json:"handles,omitempty"`
+	RegistrySignedAt *time.Time `json:"registry_signed_at,omitempty"`
+	HandlesSignedAt  *time.Time `json:"handles_signed_at,omitempty"`
+	Version          string     `json:"version,omitempty"`
+	Commit           string     `json:"commit,omitempty"`
 }
 
 type Logger struct {
