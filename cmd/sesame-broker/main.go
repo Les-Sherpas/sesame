@@ -325,14 +325,14 @@ func run() error {
 	public := newHTTPServer(api.PublicHandler())
 	public.MaxHeaderBytes = 64 << 10
 	// Either listener failing stops both.
-	ctx, cancel := context.WithCancel(ctx)
+	srvCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	publicErr := make(chan error, 1)
 	go func() {
-		publicErr <- serve(ctx, public, pln)
+		publicErr <- serve(srvCtx, public, pln)
 		cancel()
 	}()
-	err = serve(ctx, newHTTPServer(api.Handler()), lns...)
+	err = serve(srvCtx, newHTTPServer(api.Handler()), lns...)
 	cancel()
 	if perr := <-publicErr; err == nil {
 		err = perr

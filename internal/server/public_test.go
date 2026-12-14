@@ -174,6 +174,29 @@ func TestPublicWhoami(t *testing.T) {
 	}
 }
 
+// An internet caller's path and X-Forwarded-For reach the audit log cut to 256 bytes,
+// on an unknown route and on a refused credential request alike.
+func TestPublicAuditClipsCallerInput(t *testing.T) {
+	f := setupPublic(t)
+	long := strings.Repeat("a", 10<<10)
+	for _, path := range []string{"/nope/" + long, "/v1/secret/" + long} {
+		f.logs.Reset()
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("X-Forwarded-For", long)
+		f.s.PublicHandler().ServeHTTP(httptest.NewRecorder(), req)
+		var line struct {
+			Target       string `json:"target"`
+			ForwardedFor string `json:"forwarded_for"`
+		}
+		if err := json.Unmarshal(f.logs.Bytes(), &line); err != nil {
+			t.Fatalf("%s: %v in %q", path[:12], err, f.logs.String()[:200])
+		}
+		if line.Target == "" || len(line.Target) > 260 || len(line.ForwardedFor) != 256+len("…") {
+			t.Fatalf("%s: target %d bytes, forwarded_for %d bytes", path[:12], len(line.Target), len(line.ForwardedFor))
+		}
+	}
+}
+
 func TestTailnetDoesNotAdmitAWorkloadProof(t *testing.T) {
 	f := setupPublic(t)
 	rec := do(f.s, "GET", "/v1/secret/github-packages-read", woodpecker, strings.TrimPrefix(f.saToken(t, updaterSA), "Bearer "), "")

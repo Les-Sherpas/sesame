@@ -158,7 +158,8 @@ func (s *Server) wrap(mux *http.ServeMux, public bool) http.Handler {
 		mux.ServeHTTP(rec, r)
 		ev := audit.Event{Event: "deny", Request: id, Peer: r.RemoteAddr, Engine: "route", Target: r.Method + " " + r.URL.Path, Status: rec.status, Reason: http.StatusText(rec.status)}
 		if public {
-			ev.ForwardedFor = r.Header.Get("X-Forwarded-For")
+			ev.Target = clip(ev.Target)
+			ev.ForwardedFor = clip(r.Header.Get("X-Forwarded-For"))
 		}
 		s.Audit.Log(ev)
 	})
@@ -243,7 +244,17 @@ func denied(err error) *identity.Denied {
 }
 
 func workloadEvent(r *http.Request, id workload.Identity) audit.Event {
-	return audit.Event{Request: requestID(r), Peer: r.RemoteAddr, ForwardedFor: r.Header.Get("X-Forwarded-For"), Auth: id.Auth, Issuer: id.Issuer, Subject: id.Subject}
+	return audit.Event{Request: requestID(r), Peer: r.RemoteAddr, ForwardedFor: clip(r.Header.Get("X-Forwarded-For")), Auth: id.Auth, Issuer: id.Issuer, Subject: id.Subject}
+}
+
+// clip cuts a value an internet caller chose to 256 bytes before it reaches the audit
+// log: the public listener allows 64 KiB of headers.
+func clip(s string) string {
+	const limit = 256
+	if len(s) > limit {
+		return s[:limit] + "…"
+	}
+	return s
 }
 
 // authenticateWorkload verifies a public caller's proof. A workload has no break-glass
@@ -252,7 +263,7 @@ func (s *Server) authenticateWorkload(w http.ResponseWriter, r *http.Request, en
 	snap := s.Store.Get()
 	client, id, err := s.Workload.Resolve(r, snap)
 	ev := workloadEvent(r, id)
-	ev.Engine, ev.Target = engine, target
+	ev.Engine, ev.Target = engine, clip(target)
 	if err != nil {
 		d := denied(err)
 		s.refuse(w, ev, d.Status, d.Reason)
