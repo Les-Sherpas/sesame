@@ -88,6 +88,8 @@ func setup(t *testing.T) (*Server, *fakeGitHub, *fakeAWS, *bytes.Buffer) {
 	var logs bytes.Buffer
 	s := &Server{
 		Store: store, GitHub: gh, AWS: aw, Owner: "Les-Sherpas",
+		Now:   func() time.Time { return time.Date(2027, 6, 15, 9, 30, 0, 0, time.UTC) },
+		UI:    http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ui")) }),
 		Audit: &audit.Logger{W: &logs, Now: time.Now},
 		WhoIs: fakeWhoIs{
 			woodpecker: {Node: &tailcfg.Node{Name: "woodpecker-r1.", Tags: []string{"tag:woodpecker"}}, UserProfile: &tailcfg.UserProfile{LoginName: "tagged-devices"}},
