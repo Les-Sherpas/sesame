@@ -246,6 +246,39 @@ func TestReloadReportsTheSHA256OfTheRegistryInService(t *testing.T) {
 	}
 }
 
+func TestTagOnlyWritesWarnsUntilEnforced(t *testing.T) {
+	policy, runtime := dirs(t)
+	live, err := os.ReadFile("../registry/testdata/live-2026-12-14.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, policy, RegistryFile, string(live))
+	// Off: the broker starts on today's registry and reports each push client's write PAT.
+	s, err := Options{}.Load(policy, runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.RegistryWarnings) != 4 || !strings.Contains(s.RegistryWarnings[0], `client "periscope"`) {
+		t.Fatalf("warnings = %q", s.RegistryWarnings)
+	}
+	// On: it refuses to start on it...
+	enforce := Options{EnforceTagOnlyWrites: true}
+	if s, err := enforce.Load(policy, runtime); s != nil || err == nil || !strings.Contains(err.Error(), "sherpas-flock:publish") {
+		t.Fatalf("enforced Load = %v, %v", s, err)
+	}
+	// ...starts on a registry without faults...
+	dirsOK, _ := dirs(t)
+	ok, err := enforce.Load(dirsOK, runtime)
+	if err != nil || len(ok.RegistryWarnings) != 0 {
+		t.Fatalf("clean registry: %v, %v", ok, err)
+	}
+	// ...and keeps serving it when a reload brings the faults back.
+	next, err := enforce.Reload(ok, policy, runtime)
+	if err == nil || next.Registry != ok.Registry || len(next.RegistryWarnings) != 0 {
+		t.Fatalf("faulty reload: %v, %v", next, err)
+	}
+}
+
 func TestHashHandle(t *testing.T) {
 	h := HashHandle("bh_x")
 	if len(h) != 64 || strings.ToLower(h) != h {

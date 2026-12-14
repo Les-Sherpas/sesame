@@ -6,3 +6,8 @@ useDefault = true
 description = "WireGuard node public keys (nodekey:<64 hex>): public, `tailscale status` prints them; the registry pins them."
 regexTarget = "match"
 regexes = ['''nodekey:[0-9a-f]{64}''']
+
+[[allowlists]]
+description = "1Password item references (1password:<26-char item ID>) in registry `registered` entries: they locate a secret, they are not one."
+regexTarget = "match"
+regexes = ['''1password:[a-z0-9]{26}''']

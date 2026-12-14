@@ -70,7 +70,18 @@
         {
           "type": "static",
           "name": "github-packages-read"
-        },
+        }
+      ]
+    },
+    {
+      "name": "sherpas-api:publish",
+      "kind": "ci-repo",
+      "owner": "loup-peluso",
+      "handle_events": [
+        "tag"
+      ],
+      "handle_loaded": true,
+      "allow": [
         {
           "type": "static",
           "name": "github-packages-write"

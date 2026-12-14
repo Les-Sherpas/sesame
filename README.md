@@ -129,13 +129,28 @@ to `--target` (`sesame.nodes.sherpas.com:443`) in TLS, verified against the syst
 - a CI client holds a write permission on `sherpas-gitops`, `sherpas-infrastructure`,
   `sherpas-eks-gitops` or `sesame`. The one exception is the repository's own release client: the
   unsuffixed client named after it, with `handle_events: [tag]`, on that repository;
-- a pull-request client (`<repo>:pr`) holds a write permission, an AWS role, a non-read static or an `apt_sign` grant;
+- a pull-request client (`<repo>:pr`) holds a write permission, an AWS role, a static secret that is
+  not read-only (below; the broker refuses it too, whatever `REGISTRY_ENFORCE_TAG_ONLY_WRITES` says) or an `apt_sign` grant;
 - an `owner` (of a client or a static secret) is not a GitHub login (`^[A-Za-z0-9](-?[A-Za-z0-9])*$`,
   at most 39 characters): the SSM document uses it in a root shell;
 - an operator with `break_glass` holds a wildcard beyond read-only GitHub access in `allow`, or a
   `break_glass` has no key, a key that is not P-256 (`ecdsa-sha2-nistp256`, `sk-ecdsa-sha2-nistp256@openssh.com`),
   or a key another operator also lists;
-- an `apt_sign` grant names a static secret that is not of kind `gpg-key`, or a wildcard outside an operator.
+- an `apt_sign` grant names a static secret that is not of kind `gpg-key`, or a wildcard outside an operator;
+- a workload holds a static secret that is not read-only (below).
+
+**Write statics on tag or manual events only.** A client whose `handle_events` hold `push`, `cron`
+or `pull_request` may hold only read-only static secrets: a `github-pat-classic` whose every scope is
+`read:packages`, `read:org` or `read:user`. Anything else can write: another scope, a PAT without
+scopes, a `gpg-key`, a static `*`, and any other kind, known or not. A repository that publishes gets
+a second client, `<repo>:publish`, with `handle_events: [tag]` (Woodpecker secret
+`sesame_client_publish`); its push client keeps its reads and deploy roles. `sesame registry check`
+refuses such a registry, naming the client, the static and that fix. The broker refuses it only
+with `REGISTRY_ENFORCE_TAG_ONLY_WRITES=true`; unset, it serves it and logs one `registry_warning`
+event per fault at start and on each reload, so that a broker release never takes down a live
+registry that predates the rule. Rollout: release the broker, move the registry's write statics
+to `:publish` clients while bumping the infrastructure's `registry check` pin to that release,
+then set `REGISTRY_ENFORCE_TAG_ONLY_WRITES=true` on the broker.
 
 A repository can hold more than one handle: `<repo>:<role>` is a `ci-repo` client whose Woodpecker
 secret is `sesame_client_<role>` (`sesame:smoke` → `sesame_client_smoke`). Each reload logs

@@ -1,0 +1,210 @@
+# sherpas-infrastructure machine-credentials.yaml at origin/main on 2026-12-14 (the live
+# registry), verbatim below: registry_test.go and cmd/sesame's tests pin what the
+# tag-only-writes rule says of it.
+# The machine credential registry: what a machine may obtain from the credential broker,
+# and the inventory of every Woodpecker machine credential, the broker's own root material,
+# and the GitHub Actions copies this plan names.
+# Design: docs/superpowers/specs/2026-12-12-sesame-design.md.
+#
+# Read by the broker (Les-Sherpas/sesame, internal/registry: the one validator),
+# by `sesame ls` and `sesame registry check` (the `registry` job of .github/workflows/terraform.yml),
+# and by yamldecode in environments/aws/iam (one role per aws_roles entry) and
+# environments/aws/k3s (the broker's policy ConfigMap; the SSM parameters of static
+# secrets and handles are written by `sesame admin`, not Terraform). A change here plans
+# and applies both roots.
+#
+# A credential absent from this file cannot be vended. `registered` entries are never
+# vended: they are inventory, and the broker logs a rotate_by_breach event for each one
+# past its rotate_by (Grafana alert "sesame rotate_by breach").
+
+clients:
+  # Its own release (Task 24), tag events only: the one CI write on a protected repository
+  # the registry admits (sesame registry check). The smoke workflows (Task 20, manual) get
+  # the read-only client sesame:smoke once the CI pin of sesame accepts a <repo>:<role> name.
+  - name: sesame
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [tag]
+    allow:
+      - github: { repo: sesame, permissions: { contents: write } }   # release.yaml uploads the release assets
+      - static: { name: github-packages-write }                                 # release.yaml pushes both images to ghcr.io; goes once release.yaml uses sesame-packages-write
+      - static: { name: sesame-packages-write }   # release.yaml pushes the sesame* images as sherpas-sesame-publisher
+      - aws: { role: sesame-signer }               # cosign signs the images, attestations and darwin asset with alias/sesame-release-signing
+  - name: mimic                            # cutover-mimic.md
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [tag, manual]
+    allow:
+      - github: { repo: mimic, permissions: { contents: write, pull_requests: write, issues: write } }
+      - github: { repo: homebrew-tap, permissions: { contents: write } }
+      - aws: { role: apt-publisher }
+      - static: { name: apt-signing-key }        # mimic alone: it signs apt.sherpas.com's mimic suite
+      - static: { name: github-packages-write }
+  # overlord's apt suite moves from GitHub Actions to Woodpecker (.woodpecker/linux-apt.yaml,
+  # tag and manual), so that the apt key never leaves the broker (Sesame review P2-2). The
+  # signing grant comes with the broker release that signs apt Release files; until then
+  # the client only reads its repository and publishes to the bucket.
+  - name: overlord
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [tag, manual]
+    allow:
+      - github: { repo: overlord, permissions: { contents: read } }
+      - aws: { role: apt-publisher }
+  # Same move for oh-my-pi's apt suite (omp): it downloads the .deb files from the
+  # omp-<tag> release of the private homebrew-tap, then publishes and signs like overlord.
+  - name: oh-my-pi
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [tag, manual]
+    allow:
+      - github: { repo: homebrew-tap, permissions: { contents: read } }
+      - aws: { role: apt-publisher }
+  - name: overlord-plugins                 # cutover-overlord-plugins.md
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [push, manual]
+    allow:
+      - github: { repo: overlord, permissions: { contents: read } }
+  - name: periscope                        # .woodpecker/publish.yaml
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [push]
+    allow:
+      - static: { name: github-packages-write }   # step sesame: skopeo pushes ghcr.io/les-sherpas/periscope
+  - name: sherpas-api                      # cutover-sherpas-api.md
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [push, manual]
+    allow:
+      - github: { repo: sherpas-api, permissions: { contents: write, statuses: read } }
+      - github: { repo: sherpas-eks-gitops, permissions: { contents: read } }   # deploy.sh reads the prod overlay; bumps are human PRs
+      - github: { repo: sherpas-toolbox, permissions: { contents: read } }
+      - aws: { role: sherpas-api-deploy }        # deploy.sh still asks for it (pipeline 513 got 403); goes once it asks for sherpas-api-app-deploy
+      - aws: { role: sherpas-api-app-deploy }
+      - aws: { role: ecr-push }
+      - static: { name: github-packages-read }
+      - static: { name: github-packages-write }
+  - name: sherpas-api:pr
+    kind: ci-repo-pr
+    owner: loup-peluso
+    handle_events: [pull_request]
+    allow:
+      - github: { repo: sherpas-toolbox, permissions: { contents: read } }
+      - static: { name: github-packages-read }
+  - name: sherpas-bo                       # cutover-sherpas-bo.md
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [push, manual]
+    allow:
+      - aws: { role: sherpas-bo-deploy }
+      - static: { name: github-packages-read }
+  - name: sherpas-bo:pr
+    kind: ci-repo-pr
+    owner: loup-peluso
+    handle_events: [pull_request]
+    allow:
+      - static: { name: github-packages-read }
+  - name: sherpas-flock                    # cutover-sherpas-flock.md
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [push, manual]
+    allow:
+      # No sherpas-gitops grant: CI does not write to gitops; digest bumps are human PRs.
+      - github: { repo: sherpas-flock, permissions: { contents: write } }
+      - static: { name: github-packages-read }
+      - static: { name: github-packages-write }
+  - name: sherpas-flock:pr
+    kind: ci-repo-pr
+    owner: loup-peluso
+    handle_events: [pull_request]
+    allow:
+      - static: { name: github-packages-read }
+  - name: sherpas-front-static             # cutover-sherpas-front-static.md
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [push, manual, cron]
+    allow:
+      - github: { repo: sherpas-front-static, permissions: { contents: write, statuses: write, issues: write } }
+      - github: { repo: sherpas-api, permissions: { actions: read } }
+      - aws: { role: sherpas-front-static-deploy }
+      - static: { name: github-packages-read }
+  - name: sherpas-front-static:pr
+    kind: ci-repo-pr
+    owner: loup-peluso
+    handle_events: [pull_request]
+    allow:
+      - static: { name: github-packages-read }
+  - name: sherpas-toolbox                  # cutover-sherpas-toolbox.md
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [push, manual]
+    allow:
+      - github: { repo: sherpas-toolbox, permissions: { contents: write } }
+      # No sherpas-api grant: Dependabot on sherpas-api bumps the toolbox (sherpas-api#6201).
+      - static: { name: github-packages-read }
+      - static: { name: github-packages-write }
+  - name: loup
+    kind: operator
+    headscale_login: loup                 # what `sesame whoami` reports as login
+    node_keys:                            # the devices loup is admitted from (tailscale status --json: .Self.PublicKey)
+      - nodekey:41682a4f9a058d725bb503ad6d7a18605d1ded7cc6c56e340700c6fef856ec5a   # loup-laptop-work (userspace tailscaled)
+      - nodekey:1ffa5f1adb9af91b7dfed4d503a668881f9c6317e1aaa5dbb2a7b91d5be37755   # macbook-pro-de-loup (brew tailscaled)
+    allow:
+      - github: { repo: "*", permissions: { contents: write } }
+      - aws:    { role: "*" }
+      - static: { name: "*" }
+
+static_secrets:                           # value: SSM /sherpas/sesame/static/<name>
+  # github-packages-read is also the k3s pull credential: SSM /sherpas/flock/ghcr-credential
+  # (loup-peluso:<token>, flock and meetwise pull Secrets) and SSM /sherpas/periscope/ghcr-credential.
+  # Rotating it through sesame does not update those Secrets or Secret Manager gke-apps-meetwise-ghcr
+  # and gke-apps-periscope-ghcr-credential (sherpas-raw): add each by hand.
+  - { name: github-packages-read,       kind: github-pat-classic, scopes: [read:packages],  owner: loup-peluso, rotate_by: 2027-06-01 }
+  - { name: github-packages-write,      kind: github-pat-classic, scopes: [write:packages], owner: loup-peluso, rotate_by: 2027-06-01 }
+  # The sesame* images only: machine user sherpas-sesame-publisher, a member with write on
+  # those packages alone, so a leak of github-packages-write cannot replace a sesame image.
+  - { name: sesame-packages-write,      kind: github-pat-classic, scopes: [write:packages], owner: sherpas-sesame-publisher, rotate_by: 2027-06-01 }
+  - { name: apt-signing-key,            kind: gpg-key,          owner: loup-peluso, rotate_by: 2027-12-01 }
+
+aws_roles:                                # environments/aws/iam/sesame.tf, path /sesame/; each replaces the IAM user it is commented with
+  - { name: apt-publisher }               # apt-publisher
+  - { name: ecr-push }                    # woodpecker-ecr-push
+  - { name: sherpas-api-deploy }          # vended to sherpas-api only, until its pipeline moves to sherpas-api-app-deploy and the SherpasAPIDeploy user retires (cutover step 7)
+  - { name: sherpas-api-app-deploy }      # Elastic Beanstalk application sherpas-api
+  - { name: sherpas-bo-deploy }           # s3 sync to bo.sherpas.com and boedu.sherpas.com
+  - { name: sherpas-front-static-deploy } # Elastic Beanstalk application sherpas-front, CloudFront invalidations
+  - { name: sesame-signer }               # kms:Sign with alias/sesame-release-signing
+
+registered:
+  # The broker's own root material.
+  - { name: github-app-woodpecker-ci,  kind: github-app-key,      material: "ssm:/sherpas/sesame/app/pem",                  rotate_by: 2027-12-01 }
+  - { name: sesame-aws-key, kind: aws-access-key,      material: "ssm:/sherpas/sesame/aws/key",                  rotate_by: 2027-12-01 }
+  - { name: headscale-key-broker,      kind: headscale-preauth,   material: "ssm:/sherpas/sesame/headscale/broker",         rotate_by: 2027-12-01 }
+  # The Linux boxes enroll with single-use 1-hour keys minted per install (environments/aws/
+  # headscale/ci-node-key.sh host), never stored; this entry goes once the reusable key that
+  # SSM still holds is expired on the appliance.
+  - { name: headscale-key-woodpecker-hosts, kind: headscale-preauth, material: "ssm:/sherpas/sesame/headscale/woodpecker-hosts", rotate_by: 2027-12-01 }
+  # Reusable and ephemeral (every VM enrolls with it), 90 days (ci-node-key.sh vms): rotate_by
+  # falls two weeks before the expiry of a key minted on 2026-12-15, so the alert fires first.
+  - { name: headscale-key-woodpecker-vms,   kind: headscale-preauth, material: "ssm:/sherpas/sesame/headscale/woodpecker-vms",   rotate_by: 2027-03-01 }
+  # Woodpecker's own credentials (1Password item ids).
+  - { name: woodpecker-admin-api,      kind: woodpecker-internal, material: "1password:3ra2xtkmyd7fm2qkwgzol56quu", rotate_by: 2027-12-01 }   # admin API token (loup-peluso)
+  - { name: woodpecker-agent-r1,       kind: woodpecker-internal, material: "1password:t7i2fjs6ogbdqygueg7g64gc3e", rotate_by: 2027-12-01 }   # agent token builder-machine-r1
+  - { name: woodpecker-agent-r2,       kind: woodpecker-internal, material: "1password:hzl2r5bbkn5w5pc2zjsrkrvdue", rotate_by: 2027-12-01 }   # agent token builder-machine-r2
+  - { name: woodpecker-agent-mac-slot1, kind: woodpecker-internal, material: "1password:o6bhoweknpwwrd7sqvy552mscm", rotate_by: 2027-12-01 }  # agent token builder-mac-vm-slot1
+  - { name: woodpecker-agent-mac-slot2, kind: woodpecker-internal, material: "1password:66zoq2bo6tgdr33niz3qoytri4", rotate_by: 2027-12-01 }  # agent token builder-mac-vm-slot2
+  # GitHub Apps outside the broker.
+  - { name: github-app-terraform,      kind: github-app-key,      material: "sops:environments/github/secrets.sops.json", rotate_by: 2027-10-23 }
+  # Read-only twin of github-app-terraform for terraform.yml's plan jobs (SECRETS_SETUP.md).
+  - { name: github-app-terraform-plan, kind: github-app-key,      material: "github-actions:Les-Sherpas/sherpas-infrastructure/PLAN_GITHUB_APP_PEM", rotate_by: 2027-12-01 }
+  - { name: github-app-foreman,        kind: github-app-key,      material: "1password:iwio6xekhaqpdjdgs6rrjlwgdq", rotate_by: 2027-11-02 }
+  - { name: github-app-dagster,        kind: github-app-key,      material: "1password:btmidlpi7clzfack4v2m56otoq", rotate_by: 2027-12-01 }
+  # Signing identities outside the broker. Owner loup-peluso. Two macOS identities, neither in Woodpecker:
+  #   - "Developer ID Application", Les Sherpas team 2A799699M5: oh-my-pi's releases sign with it, from the
+  #     GitHub Actions environment release (MACOS_SIGNING_P12 + MACOS_SIGNING_P12_PASSWORD);
+  #   - "Apple Development: Loup Peluso (J7X92RUMDZ)" in loup-peluso's login keychain, expiring 2027-11-29.
+  # rotate_by falls before that expiry, so the rotate_by alert fires while the certificate still works.
+  - { name: macos-signing-identity,    kind: signing-identity,    material: "github-actions:Les-Sherpas/oh-my-pi/environment release/MACOS_SIGNING_P12 (+ _PASSWORD), keychain:login of loup-peluso's laptop", rotate_by: 2027-11-01 }
+  # tag:ci, shared with GitHub-hosted runners; never admitted to the broker (D4).
+  - { name: headscale-key-ci,          kind: headscale-preauth,   material: "woodpecker:Les-Sherpas/sherpas-api/headscale_auth_key", rotate_by: 2027-12-01 }

@@ -32,6 +32,11 @@ type Options struct {
 	// file). Zero means DefaultMaxAge.
 	MaxAge time.Duration
 	Now    func() time.Time
+	// EnforceTagOnlyWrites refuses a registry that registry.TagOnlyWrites faults, as
+	// `sesame registry check` does. Off, the broker serves it and logs the faults
+	// (Snapshot.RegistryWarnings) until the live registry has moved its write statics to
+	// tag-only clients.
+	EnforceTagOnlyWrites bool
 }
 
 // DefaultMaxAge: the SSM association re-signs at least daily; eight days leave a week

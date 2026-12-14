@@ -52,6 +52,9 @@ type Snapshot struct {
 	// handles in service, zero when Options.SigningKey is nil.
 	RegistrySignedAt time.Time
 	HandlesSignedAt  time.Time
+	// RegistryWarnings lists what the registry in service breaks but the broker still
+	// serves (registry.TagOnlyWrites without Options.EnforceTagOnlyWrites).
+	RegistryWarnings []string
 	// AptKeys holds the parsed OpenPGP key of every gpg-key static secret an apt_sign
 	// grant names, by static name: the apt signing oracle signs with them.
 	AptKeys map[string]*openpgp.Entity
@@ -100,12 +103,23 @@ func (o Options) Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot
 	if err == nil {
 		s.Registry, err = registry.Parse(policy[RegistryFile])
 	}
+	if err == nil {
+		if faults := s.Registry.TagOnlyWrites(); len(faults) != 0 {
+			if o.EnforceTagOnlyWrites {
+				s.Registry, err = nil, fmt.Errorf("registry: %w", errors.Join(faults...))
+			} else {
+				for _, f := range faults {
+					s.RegistryWarnings = append(s.RegistryWarnings, f.Error())
+				}
+			}
+		}
+	}
 	if err != nil {
 		if prev == nil {
 			return nil, err
 		}
 		errs = append(errs, err)
-		s.Registry, s.RegistrySHA256, s.RegistrySignedAt = prev.Registry, prev.RegistrySHA256, prev.RegistrySignedAt
+		s.Registry, s.RegistrySHA256, s.RegistrySignedAt, s.RegistryWarnings = prev.Registry, prev.RegistrySHA256, prev.RegistrySignedAt, prev.RegistryWarnings
 	} else {
 		sum := sha256.Sum256(policy[RegistryFile])
 		s.RegistrySHA256 = hex.EncodeToString(sum[:])

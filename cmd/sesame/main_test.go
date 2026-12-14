@@ -167,8 +167,15 @@ func TestWhoami(t *testing.T) {
 func TestRegistryCommands(t *testing.T) {
 	code, out, errs := sesame(t, nil, "registry", "check", "../../internal/registry/testdata/valid.yaml")
 	// valid.yaml is today's shape: its operator still holds wildcards without break_glass.
-	if code != 0 || !strings.Contains(out, "ok: 1 issuers, 5 clients") || strings.Count(out, "warning: client \"loup\"") != 3 {
+	if code != 0 || !strings.Contains(out, "ok: 1 issuers, 6 clients") || strings.Count(out, "warning: client \"loup\"") != 3 {
 		t.Fatalf("check: %d %q %q", code, out, errs)
+	}
+	// The registry in service on 2026-12-14 vends the owner's write PAT on push: check fails
+	// and names each client, its static and the fix.
+	code, _, errs = sesame(t, nil, "registry", "check", "../../internal/registry/testdata/live-2026-12-14.yaml")
+	if code != 1 || strings.Count(errs, `static "github-packages-write"`) != 4 ||
+		!strings.Contains(errs, `client "sherpas-flock"`) || !strings.Contains(errs, "move it to a tag-only sherpas-flock:publish client") {
+		t.Fatalf("live check: %d %q", code, errs)
 	}
 	code, out, _ = sesame(t, nil, "ls", "--registry", "../../internal/registry/testdata/valid.yaml")
 	if code != 0 || !strings.Contains(out, "sherpas-api:pr") || !strings.Contains(out, "github-packages-write") {

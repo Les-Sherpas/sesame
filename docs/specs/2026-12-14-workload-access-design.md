@@ -169,6 +169,9 @@ Validation (all at parse, so `sesame registry check` and every reload enforce it
   `public_key` in two entries is an error.
 - Grants keep every existing non-operator rule: no `*`, nothing above the App's permissions, and
   on a protected repository read only (a workload is never a repository's release client).
+- A workload holds no `apt_sign` grant and only read-only static secrets: a `github-pat-classic`
+  whose every scope is `read:packages`, `read:org` or `read:user`. A `gpg-key`, a write scope and
+  any other kind are refused.
 - `issuers` and `federation` are new keys: a broker older than this change rejects such a
   registry (`KnownFields`), so the broker release goes out before the registry change.
 
