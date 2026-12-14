@@ -29,6 +29,8 @@ type Event struct {
 	NodeKey string    `json:"node_key,omitempty"`
 	Tags    []string  `json:"tags,omitempty"`
 	Login   string    `json:"login,omitempty"`
+	// Listener is "public" on every event of the public listener, empty on the tailnet's.
+	Listener string `json:"listener,omitempty"`
 	// Auth, Issuer and Subject name a public-listener caller (workload.Identity);
 	// ForwardedFor is the X-Forwarded-For the ingress sets, informational only.
 	Auth         string `json:"auth,omitempty"`

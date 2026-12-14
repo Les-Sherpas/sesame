@@ -61,10 +61,16 @@ const ed25519Prefix = "ed25519:"
 var (
 	// A role or user with no path: STS drops the path from an assumed-role ARN, so a
 	// role with one could never match.
-	iamPrincipal = regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:(role|user)/[A-Za-z0-9+=,.@_-]+$`)
+	iamPrincipal = regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:(role|user)/([A-Za-z0-9+=,.@_-]+)$`)
 	// Claims the verifier checks itself; matching them in the registry would be misleading.
 	reservedClaims = []string{"iss", "sub", "aud", "exp", "iat", "nbf", "jti"}
 )
+
+// BrokerIAMUser is the IAM user the broker assumes its roles as (internal/awssts). No
+// workload federates it: a proof signed with the broker's own key would be a workload.
+// sherpas-infrastructure creates it as /service-users/sesame, a path role_arn already
+// cannot name; the name is refused too, so moving the user cannot make it a workload.
+const BrokerIAMUser = "sesame"
 
 // IsCI holds for the kinds a broker handle authenticates.
 func (c *Client) IsCI() bool { return c.Kind == KindCIRepo || c.Kind == KindCIRepoPR }
@@ -116,11 +122,15 @@ func (r *Registry) validateIdentities() error {
 			return fmt.Errorf("issuer %q: jwks_uri %q is not an https:// URL", is.Name, is.JWKSURI)
 		}
 	}
+	roles := map[string]bool{}
+	for _, role := range r.AWSRoles {
+		roles[role.Name] = true
+	}
 	owner := map[string]string{}
 	for i := range r.Clients {
 		c := &r.Clients[i]
 		for j := range c.Federation {
-			id, err := c.Federation[j].validate(names)
+			id, err := c.Federation[j].validate(names, roles)
 			if err != nil {
 				return fmt.Errorf("client %q: federation[%d]: %w", c.Name, j, err)
 			}
@@ -136,7 +146,12 @@ func (r *Registry) validateIdentities() error {
 // validate checks one entry, decodes its key, and returns the identity it claims. An
 // OIDC identity is its issuer and subject, whatever its claims: two entries telling the
 // same subject apart by claims alone would make one token match two clients.
-func (f *Federation) validate(issuers map[string]bool) (string, error) {
+//
+// An aws entry never names a role the broker vends (roles, the names in aws_roles) nor
+// the broker's IAM user: STS names a session of the vended role /sesame/<name> as
+// assumed-role/<name>, which the verifier maps to role/<name>, so a client holding that
+// role's credentials would prove the workload with them.
+func (f *Federation) validate(issuers, roles map[string]bool) (string, error) {
 	n := 0
 	for _, set := range []bool{f.OIDC != nil, f.AWS != nil, f.Key != nil} {
 		if set {
@@ -165,8 +180,16 @@ func (f *Federation) validate(issuers map[string]bool) (string, error) {
 		}
 		return "oidc\x00" + o.Issuer + "\x00" + o.Subject, nil
 	case f.AWS != nil:
-		if !iamPrincipal.MatchString(f.AWS.RoleARN) {
+		m := iamPrincipal.FindStringSubmatch(f.AWS.RoleARN)
+		if m == nil {
 			return "", fmt.Errorf("role_arn %q must match %s", f.AWS.RoleARN, iamPrincipal)
+		}
+		// IAM names are unique regardless of case: Ecr-Push is the role ecr-push.
+		if name := strings.ToLower(m[2]); m[1] == "role" && roles[name] {
+			return "", fmt.Errorf("role_arn %q names %q, a role the broker vends (aws_roles): its sessions would prove this workload", f.AWS.RoleARN, m[2])
+		}
+		if m[1] == "user" && strings.EqualFold(m[2], BrokerIAMUser) {
+			return "", fmt.Errorf("role_arn %q names the broker's own IAM user", f.AWS.RoleARN)
 		}
 		return "aws\x00" + f.AWS.RoleARN, nil
 	default:

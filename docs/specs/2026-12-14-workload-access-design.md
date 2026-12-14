@@ -58,7 +58,12 @@ flowchart LR
 
 New package `internal/workload`. `Verifier.Resolve(r *http.Request, snap *material.Snapshot)`
 returns the client, the audit identity (`auth`, `issuer`, `subject`) or an `identity.Denied`
-(401 for a missing or invalid proof, 403 for a valid proof no client claims).
+(401, for a missing or invalid proof and for a valid proof no client claims alike).
+
+Every refusal of the verifier answers the same `401 {"error":"unauthorized"}`, `whoami`
+included: the reason would tell an internet caller which issuers, workloads and roles the
+registry holds, so it goes to the audit line only. After authentication, refusals are as on the
+tailnet (403, 400, 429), since they answer the workload about its own grants.
 
 ### Bearer JWTs (OIDC tokens and machine assertions)
 
@@ -88,7 +93,10 @@ whose `iat` is before the broker's start (the memory does not survive a restart)
 Keys: an issuer has either `jwks` (inline JSON, parsed at snapshot load: a bad JWKS fails the
 load like any registry error) or `jwks_uri` (`https://` only). A `jwks_uri` set is fetched on
 first use, cached one hour, refetched at most once a minute when a token names an unknown `kid`;
-a failed fetch keeps the previous set and is an `error` audit line. RSA keys under 2048 bits and
+a failed fetch keeps the previous set and is an `error` audit line. One fetch per URI runs at a
+time, outside the lock: tokens whose `kid` the cached set holds are served meanwhile, the others
+wait for that fetch. A global bucket (5, then one every 10 s) bounds fetches across issuers; over
+it, a token the cached set cannot verify is refused without a fetch. RSA keys under 2048 bits and
 EC keys off P-256 are ignored.
 
 ### AWS: signed GetCallerIdentity
@@ -102,7 +110,8 @@ caller signed with SigV4 and did not send. The broker accepts it only if:
   `X-Sesame-Audience` equals `PUBLIC_URL` (a request signed for another service is refused);
 - `X-Amz-Date` is within 5 minutes of now (STS itself allows 15).
 
-It then POSTs that request to STS (10 s timeout) and reads `Arn` from the response. An
+It then POSTs that request to STS (10 s timeout), within a global bucket (20, then two a second;
+over it the proof is refused before any call), and reads `Arn` from the response. An
 assumed-role ARN `arn:aws:sts::<account>:assumed-role/<role>/<session>` matches the federation
 `role_arn` `arn:aws:iam::<account>:role/<role>`; an IAM user ARN matches as is. Role paths are not
 supported (STS drops them from the assumed-role ARN). The audit `subject` is the full STS ARN.
@@ -163,7 +172,10 @@ Validation (all at parse, so `sesame registry check` and every reload enforce it
 - Each federation entry is exactly one of `oidc`, `aws`, `key`.
   - `oidc`: `issuer` names a declared issuer; `subject` non-empty, matched exactly (no patterns);
     `claims` optional, a map of claim name to string, each matched exactly against a string claim.
-  - `aws`: `role_arn` matches `^arn:aws:iam::[0-9]{12}:(role|user)/[A-Za-z0-9+=,.@_-]+$`.
+  - `aws`: `role_arn` matches `^arn:aws:iam::[0-9]{12}:(role|user)/[A-Za-z0-9+=,.@_-]+$`, names
+    no role in `aws_roles` (the broker vends `/sesame/<name>`, whose sessions STS names
+    `assumed-role/<name>`; compared case-insensitively, in any account) and not the broker's IAM
+    user `sesame`.
   - `key`: `public_key` is `ed25519:` and 32 bytes of base64url.
 - One identity, one client: the same `(issuer, subject)` (whatever the claims), `role_arn` or
   `public_key` in two entries is an error.
@@ -190,7 +202,7 @@ behaviour.
 
 `sesame keygen <file>` writes a new Ed25519 private key (mode 0600, refuses to overwrite) and
 prints the `public_key` line for the registry. `sesame whoami` on the public route prints `client`,
-`auth`, `issuer`, `subject` or the refusal.
+`auth`, `issuer`, `subject`, or fails with `unauthorized`.
 
 ## First consumer: Argo CD Image Updater
 
@@ -208,9 +220,9 @@ prints the `public_key` line for the registry. `sesame whoami` on the public rou
 
 ## Audit
 
-Every public request leaves one line, as on the tailnet, with new fields `auth`
-(`oidc` | `assertion` | `aws`), `issuer`, `subject`, `forwarded_for`. Tokens, assertions and
-signed requests are never logged.
+Every public request leaves one line, as on the tailnet, with new fields `listener` (`public`,
+absent on the tailnet), `auth` (`oidc` | `assertion` | `aws`), `issuer`, `subject`,
+`forwarded_for`. Tokens, assertions and signed requests are never logged.
 
 ## Tests
 

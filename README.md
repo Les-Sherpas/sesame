@@ -183,8 +183,17 @@ Callers outside the tailnet use the public listener (`PUBLIC_ADDR`, behind the c
 
 Issuers are declared once under `issuers:`, with an inline `jwks` (k3s:
 `kubectl get --raw /openid/v1/jwks`, updated when the cluster's signing key rotates) or a `jwks_uri`.
-A workload never holds a `*` grant and writes no protected repository; each identity belongs to one
-workload, and an OIDC identity is its issuer and subject whatever its claims.
+A workload never holds a `*` grant and writes no protected repository; it holds a static only when
+every scope of it is `read:`, and never a `gpg-key`. Each identity belongs to one workload, and an
+OIDC identity is its issuer and subject whatever its claims. An `aws` entry never names a role in
+`aws_roles` (the broker vends it: its sessions would prove the workload) nor the broker's IAM user
+`sesame`.
+
+Every proof the broker refuses, including a valid one no workload claims, gets
+`401 {"error":"unauthorized"}`; the reason is in the audit line only, under the response's
+`Sesame-Request-Id`. Outbound STS calls and JWKS fetches, which a caller triggers before it is
+authenticated, have global rate limits; over them the proof is refused the same way. Every audit
+line of the public listener carries `"listener":"public"`.
 
 ## Supply chain
 

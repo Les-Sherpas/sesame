@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/Les-Sherpas/sesame/internal/identity"
 	"github.com/Les-Sherpas/sesame/internal/material"
 	"github.com/Les-Sherpas/sesame/internal/registry"
@@ -43,12 +45,19 @@ type Verifier struct {
 	JWKS *RemoteKeys
 	// STS sends the signed GetCallerIdentity requests; it should refuse redirects.
 	STS *http.Client
+	// STSLimit, when set, bounds the GetCallerIdentity calls the broker sends for all
+	// callers together: each one costs an outbound call before the caller is known.
+	STSLimit *rate.Limiter
 
 	jtis jtiCache
 }
 
-// Resolve authenticates r against the registry in snap. A refusal is an *identity.Denied:
-// 401 for a missing or invalid proof, 403 for a valid proof no workload claims.
+// DefaultSTSLimit lets 20 signed requests through at once, then two a second.
+func DefaultSTSLimit() *rate.Limiter { return rate.NewLimiter(rate.Every(500*time.Millisecond), 20) }
+
+// Resolve authenticates r against the registry in snap. A refusal is an *identity.Denied
+// with status 401, whether the proof is missing, invalid, or valid but claimed by no
+// workload: its reason is for the audit log, never for the caller.
 func (v *Verifier) Resolve(r *http.Request, snap *material.Snapshot) (*registry.Client, Identity, error) {
 	auth := r.Header.Get("Authorization")
 	if raw, ok := strings.CutPrefix(auth, "Bearer "); ok && raw != "" {
@@ -61,7 +70,7 @@ func (v *Verifier) Resolve(r *http.Request, snap *material.Snapshot) (*registry.
 }
 
 // quote renders a value an unauthenticated caller chose, cut to 64 bytes, for a refusal
-// reason: the reason reaches both the response and the audit log.
+// reason, which reaches the audit log.
 func quote(s string) string {
 	const limit = 64
 	if len(s) > limit {
@@ -72,10 +81,6 @@ func quote(s string) string {
 
 func unauthorized(reason string) error {
 	return &identity.Denied{Status: http.StatusUnauthorized, Reason: reason}
-}
-
-func forbidden(reason string) error {
-	return &identity.Denied{Status: http.StatusForbidden, Reason: reason}
 }
 
 // workloadFor returns the workload client with a federation entry match accepts. The

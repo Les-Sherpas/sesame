@@ -61,7 +61,7 @@ func (v *Verifier) issuerToken(ctx context.Context, raw string, is *registry.Iss
 		return f.OIDC != nil && f.OIDC.Issuer == is.Name && f.OIDC.Subject == id.Subject && claimsMatch(claims, f.OIDC.Claims)
 	})
 	if !ok {
-		return nil, id, forbidden(fmt.Sprintf("no workload federates subject %q of issuer %s with these claims", id.Subject, is.Name))
+		return nil, id, unauthorized(fmt.Sprintf("no workload federates subject %q of issuer %s with these claims", id.Subject, is.Name))
 	}
 	return c, id, nil
 }

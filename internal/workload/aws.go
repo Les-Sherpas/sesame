@@ -61,6 +61,9 @@ func (v *Verifier) awsProof(ctx context.Context, enc string, reg *registry.Regis
 		return nil, id, unauthorized("signed request: " + err.Error())
 	}
 	id.Issuer = req.URL.Host
+	if v.STSLimit != nil && !v.STSLimit.Allow() {
+		return nil, id, unauthorized("rate limited: STS calls over the global limit, request not sent")
+	}
 	arn, err := v.callerARN(req)
 	if err != nil {
 		return nil, id, unauthorized("STS: " + err.Error())
@@ -69,7 +72,7 @@ func (v *Verifier) awsProof(ctx context.Context, enc string, reg *registry.Regis
 	principal, ok := principalARN(arn)
 	c, found := workloadFor(reg, func(f registry.Federation) bool { return ok && f.AWS != nil && f.AWS.RoleARN == principal })
 	if !found {
-		return nil, id, forbidden(fmt.Sprintf("no workload federates %s", arn))
+		return nil, id, unauthorized(fmt.Sprintf("no workload federates %s", arn))
 	}
 	return c, id, nil
 }

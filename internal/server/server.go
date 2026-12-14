@@ -158,6 +158,7 @@ func (s *Server) wrap(mux *http.ServeMux, public bool) http.Handler {
 		mux.ServeHTTP(rec, r)
 		ev := audit.Event{Event: "deny", Request: id, Peer: r.RemoteAddr, Engine: "route", Target: r.Method + " " + r.URL.Path, Status: rec.status, Reason: http.StatusText(rec.status)}
 		if public {
+			ev.Listener = PublicListener
 			ev.Target = clip(ev.Target)
 			ev.ForwardedFor = clip(r.Header.Get("X-Forwarded-For"))
 		}
@@ -243,9 +244,18 @@ func denied(err error) *identity.Denied {
 	return d
 }
 
+// PublicListener is the audit listener of every public-listener event, so that alerts
+// tell internet noise from the tailnet's refusals.
+const PublicListener = "public"
+
 func workloadEvent(r *http.Request, id workload.Identity) audit.Event {
-	return audit.Event{Request: requestID(r), Peer: r.RemoteAddr, ForwardedFor: clip(r.Header.Get("X-Forwarded-For")), Auth: id.Auth, Issuer: id.Issuer, Subject: id.Subject}
+	return audit.Event{Request: requestID(r), Peer: r.RemoteAddr, Listener: PublicListener, ForwardedFor: clip(r.Header.Get("X-Forwarded-For")), Auth: id.Auth, Issuer: id.Issuer, Subject: id.Subject}
 }
+
+// unauthorizedBody is the one answer to a public caller the verifier refused, whatever
+// the reason: the reason would tell an internet caller which issuers, workloads and roles
+// the registry holds, so it goes to the audit line only.
+var unauthorizedBody = map[string]string{"error": "unauthorized"}
 
 // clip cuts a value an internet caller chose to 256 bytes before it reaches the audit
 // log: the public listener allows 64 KiB of headers.
@@ -265,8 +275,9 @@ func (s *Server) authenticateWorkload(w http.ResponseWriter, r *http.Request, en
 	ev := workloadEvent(r, id)
 	ev.Engine, ev.Target = engine, clip(target)
 	if err != nil {
-		d := denied(err)
-		s.refuse(w, ev, d.Status, d.Reason)
+		ev.Event, ev.Status, ev.Reason = "deny", http.StatusUnauthorized, denied(err).Reason
+		s.Audit.Log(ev)
+		writeJSON(w, http.StatusUnauthorized, unauthorizedBody)
 		return nil, false
 	}
 	ev.Client = client.Name
@@ -491,24 +502,25 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 
 type workloadWhoamiResponse struct {
 	workload.Identity
-	Client string `json:"client,omitempty"`
-	Denied string `json:"denied,omitempty"`
+	Client string `json:"client"`
 }
 
-// workloadWhoami tells a public caller how its proof verifies, including why it would be
-// refused.
+// workloadWhoami tells a public caller which client its proof names. A refused proof
+// gets the generic 401 of every other route; its reason is in the audit line, under the
+// request ID the response carries.
 func (s *Server) workloadWhoami(w http.ResponseWriter, r *http.Request) {
 	client, id, err := s.Workload.Resolve(r, s.Store.Get())
 	ev := workloadEvent(r, id)
-	ev.Event, ev.Engine, ev.Status = "whoami", "whoami", http.StatusOK
-	out := workloadWhoamiResponse{Identity: id}
+	ev.Event, ev.Engine = "whoami", "whoami"
 	if err != nil {
-		out.Denied, ev.Reason = err.Error(), err.Error()
-	} else {
-		out.Client, ev.Client = client.Name, client.Name
+		ev.Status, ev.Reason = http.StatusUnauthorized, denied(err).Reason
+		s.Audit.Log(ev)
+		writeJSON(w, http.StatusUnauthorized, unauthorizedBody)
+		return
 	}
+	ev.Status, ev.Client = http.StatusOK, client.Name
 	s.Audit.Log(ev)
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, workloadWhoamiResponse{Identity: id, Client: client.Name})
 }
 
 // CheckRotation logs one rotate_by_breach event per registry entry past its rotate_by.
