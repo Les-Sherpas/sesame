@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-// Event values: grant, deny, error, whoami, reload, reload_failed, rotate_by_breach, heartbeat.
+// Event values: grant, deny, error, whoami, reload, reload_failed, tls_reload,
+// tls_reload_failed, rotate_by_breach, heartbeat.
 type Event struct {
 	Time    time.Time         `json:"ts"`
 	Event   string            `json:"event"`
@@ -24,7 +25,8 @@ type Event struct {
 	Scope   map[string]string `json:"scope,omitempty"`
 	Status  int               `json:"status,omitempty"`
 	Reason  string            `json:"reason,omitempty"`
-	// Digest, RegistrySHA256 and Handles describe the snapshot a reload put in service.
+	// Digest, RegistrySHA256 and Handles describe the snapshot a reload put in service;
+	// for tls_reload, Digest is the SHA-256 of the certificate's DER.
 	Digest         string `json:"digest,omitempty"`
 	RegistrySHA256 string `json:"registry_sha256,omitempty"`
 	Handles        *int   `json:"handles,omitempty"`
