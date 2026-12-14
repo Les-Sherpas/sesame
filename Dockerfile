@@ -27,4 +27,7 @@ ENTRYPOINT ["/sesame-broker"]
 
 # busybox, not distroless: a Woodpecker step runs `commands` through a shell.
 FROM busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec AS sesame
+# busybox ships no CA roots: `sesame proxy` verifies the broker's Let's Encrypt
+# certificate, and `sesame` the default https URL, against this bundle.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/sesame /usr/local/bin/sesame
