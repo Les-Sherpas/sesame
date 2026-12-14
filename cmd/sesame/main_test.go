@@ -97,6 +97,26 @@ func TestAWS(t *testing.T) {
 	}
 }
 
+func TestAWSExportRefusesAValueOutsideTheSTSAlphabet(t *testing.T) {
+	for name, body := range map[string]string{
+		"quote in key id":      `{"access_key_id":"x'; touch PWNED; echo '","secret_access_key":"s","session_token":"t"}`,
+		"newline in token":     `{"access_key_id":"ASIA","secret_access_key":"s","session_token":"t\nrm -rf ~"}`,
+		"command substitution": `{"access_key_id":"ASIA","secret_access_key":"$(id)","session_token":"t"}`,
+		"empty secret":         `{"access_key_id":"ASIA","secret_access_key":"","session_token":"t"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Write([]byte(body))
+			}))
+			t.Cleanup(srv.Close)
+			code, out, errs := sesame(t, map[string]string{"SESAME_URL": srv.URL}, "aws", "apt-publisher", "--export")
+			if code != 1 || out != "" || !strings.Contains(errs, "refusing") {
+				t.Fatalf("code %d out %q err %q", code, out, errs)
+			}
+		})
+	}
+}
+
 func TestGetAndErrors(t *testing.T) {
 	var s seen
 	env := map[string]string{"SESAME_URL": broker(t, &s).URL}
