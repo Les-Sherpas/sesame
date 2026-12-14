@@ -1,6 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { getRouteApi, Link } from '@tanstack/react-router';
 import { registryQuery } from '../api/queries';
+import { federationLabel } from '../domain';
 import {
   Badge,
   Card,
@@ -61,6 +62,21 @@ export function ClientPage() {
                     <Badge tone="bad">none: the broker refuses this operator</Badge>
                   )}
                 </dd>
+              </>
+            ) : client.kind === 'workload' ? (
+              <>
+                <dt className="text-zinc-500">proves itself with</dt>
+                <dd>
+                  <ul className="space-y-1">
+                    {client.federation.map((f) => (
+                      <li key={federationLabel(f)} className="font-mono text-xs break-all">
+                        {federationLabel(f)}
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
+                <dt className="text-zinc-500">served on</dt>
+                <dd>the public listener only</dd>
               </>
             ) : (
               <>

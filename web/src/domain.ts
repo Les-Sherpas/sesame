@@ -1,4 +1,4 @@
-import { WILDCARD, type Client, type Grant, type Registry } from './api/schemas';
+import { WILDCARD, type Client, type Federation, type Grant, type Registry } from './api/schemas';
 
 /** Days before rotate_by from which an entry is shown as due. */
 const DUE_WITHIN_DAYS = 30;
@@ -54,6 +54,22 @@ export function formatPermissions(perms: Readonly<Record<string, string>>): stri
     .join(', ');
 }
 
+/** One line per identity: "<issuer> <subject> (claim=value, …)", "aws <arn>", "key <public key>". */
+export function federationLabel(f: Federation): string {
+  switch (f.type) {
+    case 'oidc': {
+      const claims = Object.entries(f.claims ?? {})
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}=${v}`);
+      return `${f.issuer} ${f.subject}${claims.length ? ` (${claims.join(', ')})` : ''}`;
+    }
+    case 'aws':
+      return `aws ${f.role_arn}`;
+    case 'key':
+      return `key ${f.public_key}`;
+  }
+}
+
 export function matchesSearch(c: Client, q: string | undefined): boolean {
   if (!q) return true;
   const needle = q.toLowerCase();
@@ -61,6 +77,7 @@ export function matchesSearch(c: Client, q: string | undefined): boolean {
     c.name,
     c.owner ?? '',
     c.kind === 'operator' ? c.headscale_login : '',
+    ...(c.kind === 'workload' ? c.federation.map(federationLabel) : []),
     ...c.allow.map(grantTarget),
   ];
   return haystack.some((s) => s.toLowerCase().includes(needle));
@@ -101,7 +118,7 @@ export function attention(reg: Registry): Attention[] {
       out.push({ where: 'secrets', label: s.name, detail: 'static secret: no value loaded' });
   }
   for (const c of reg.clients) {
-    if (c.kind !== 'operator' && !c.handle_loaded)
+    if ((c.kind === 'ci-repo' || c.kind === 'ci-repo-pr') && !c.handle_loaded)
       out.push({ where: 'client', label: c.name, detail: 'CI client: no handle issued' });
   }
   return out;

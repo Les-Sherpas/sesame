@@ -61,7 +61,7 @@ func TestResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap := &material.Snapshot{Registry: reg, Handles: map[string]string{material.HashHandle("bh_omp"): "oh-my-pi"}}
+	snap := &material.Snapshot{Registry: reg, Handles: map[string]string{material.HashHandle("bh_omp"): "oh-my-pi", material.HashHandle("bh_wl"): "deploy-bot"}}
 	wp := Peer{Tags: []string{TagWoodpecker}}
 	cases := []struct {
 		name   string
@@ -73,6 +73,7 @@ func TestResolve(t *testing.T) {
 		{"handle", wp, "Bearer bh_omp", "oh-my-pi", 0},
 		{"no handle", wp, "", "", 401},
 		{"unknown handle", wp, "Bearer bh_nope", "", 401},
+		{"handle naming a workload", wp, "Bearer bh_wl", "", 401},
 		{"not a bearer", wp, "Basic bh_omp", "", 401},
 		{"tag:ci", Peer{Tags: []string{"tag:ci"}}, "Bearer bh_omp", "", 403},
 		{"tag:woodpecker plus another tag", Peer{Tags: []string{TagWoodpecker, "tag:server"}}, "Bearer bh_omp", "", 403},

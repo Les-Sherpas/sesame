@@ -49,6 +49,7 @@ var (
 )
 
 type Registry struct {
+	Issuers       []Issuer       `yaml:"issuers"`
 	Clients       []Client       `yaml:"clients"`
 	StaticSecrets []StaticSecret `yaml:"static_secrets"`
 	AWSRoles      []AWSRole      `yaml:"aws_roles"`
@@ -64,7 +65,9 @@ type Client struct {
 	// from a node whose key is listed. An operator with none is refused.
 	NodeKeys     []string `yaml:"node_keys"`
 	HandleEvents []string `yaml:"handle_events"`
-	Allow        []Grant  `yaml:"allow"`
+	// Federation lists the identities a workload proves on the public listener.
+	Federation []Federation `yaml:"federation"`
+	Allow      []Grant      `yaml:"allow"`
 }
 
 type Grant struct {
@@ -280,7 +283,7 @@ func (r *Registry) validate() error {
 			nodeKeys[k] = c.Name
 		}
 	}
-	return nil
+	return r.validateIdentities()
 }
 
 func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool) error {
@@ -318,8 +321,18 @@ func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool)
 		if len(c.HandleEvents) != 0 {
 			return errors.New("an operator has no handle_events")
 		}
+	case KindWorkload:
+		if strings.Contains(c.Name, ":") {
+			return errors.New("a workload name has no ':'")
+		}
+		if len(c.HandleEvents) != 0 {
+			return errors.New("a workload has no handle_events")
+		}
+		if len(c.Federation) == 0 {
+			return errors.New("a workload has at least one federation entry")
+		}
 	default:
-		return fmt.Errorf("kind %q is not %s, %s or %s", c.Kind, KindCIRepo, KindCIRepoPR, KindOperator)
+		return fmt.Errorf("kind %q is not %s, %s, %s or %s", c.Kind, KindCIRepo, KindCIRepoPR, KindOperator, KindWorkload)
 	}
 	if !operator && c.HeadscaleLogin != "" {
 		return errors.New("only an operator has a headscale_login")
@@ -331,6 +344,9 @@ func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool)
 		if !nodeKey.MatchString(k) {
 			return fmt.Errorf("node_keys: %q must match %s", k, nodeKey)
 		}
+	}
+	if c.Kind != KindWorkload && len(c.Federation) != 0 {
+		return errors.New("only a workload has federation")
 	}
 	for i, g := range c.Allow {
 		n := 0

@@ -16,6 +16,7 @@ describe('broker contract', () => {
       'ci-repo',
       'ci-repo-pr',
       'operator',
+      'workload',
     ]);
     const operator = reg.clients.find((c) => c.kind === 'operator');
     expect(operator).toMatchObject({ name: 'loup', headscale_login: 'loup' });

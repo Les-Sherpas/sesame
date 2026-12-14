@@ -1,4 +1,5 @@
-// Package server is the broker's HTTP API, served on its tailnet listener only.
+// Package server is the broker's HTTP API: Handler on its tailnet listener,
+// PublicHandler on its public listener.
 package server
 
 import (
@@ -17,6 +18,7 @@ import (
 	"github.com/Les-Sherpas/sesame/internal/identity"
 	"github.com/Les-Sherpas/sesame/internal/material"
 	"github.com/Les-Sherpas/sesame/internal/registry"
+	"github.com/Les-Sherpas/sesame/internal/workload"
 )
 
 type GitHubMinter interface {
@@ -37,21 +39,45 @@ type Server struct {
 	Now    func() time.Time
 	// UI serves the read-only web interface under /ui/ (internal/ui).
 	UI http.Handler
+	// Workload authenticates the public listener's callers.
+	Workload *workload.Verifier
 }
 
-// Handler serves the API routes and the web UI. The wrapper sets Cache-Control:
-// no-store on every response (the UI handler relaxes it for its hashed assets),
-// including the 404 and 405 that ServeMux writes itself, and audits those too: every
-// request to an unknown route leaves one audit line.
+// authenticator turns a request into an authenticated call, or writes and audits its
+// refusal. The tailnet and the public listener differ only in theirs.
+type authenticator func(w http.ResponseWriter, r *http.Request, engine, target string) (*call, bool)
+
+// Handler serves the tailnet listener: the vending routes, whoami, the registry and the
+// web UI, for CI handles and operators.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/github/token", s.githubToken)
-	mux.HandleFunc("POST /v1/aws/creds", s.awsCreds)
-	mux.HandleFunc("GET /v1/secret/{name}", s.secret)
+	s.vend(mux, s.authenticate)
 	mux.HandleFunc("GET /v1/whoami", s.whoami)
 	mux.HandleFunc("GET /v1/registry", s.registryView)
 	mux.Handle("GET /ui/", s.UI)
 	mux.Handle("GET /{$}", http.RedirectHandler("/ui/", http.StatusFound))
+	return s.wrap(mux, false)
+}
+
+// PublicHandler serves the public listener: the vending routes and whoami, for workloads
+// only. Nothing an operator reads is routed here.
+func (s *Server) PublicHandler() http.Handler {
+	mux := http.NewServeMux()
+	s.vend(mux, s.authenticateWorkload)
+	mux.HandleFunc("GET /v1/whoami", s.workloadWhoami)
+	return s.wrap(mux, true)
+}
+
+func (s *Server) vend(mux *http.ServeMux, auth authenticator) {
+	mux.HandleFunc("POST /v1/github/token", func(w http.ResponseWriter, r *http.Request) { s.githubToken(w, r, auth) })
+	mux.HandleFunc("POST /v1/aws/creds", func(w http.ResponseWriter, r *http.Request) { s.awsCreds(w, r, auth) })
+	mux.HandleFunc("GET /v1/secret/{name}", func(w http.ResponseWriter, r *http.Request) { s.secret(w, r, auth) })
+}
+
+// wrap sets Cache-Control: no-store on every response (the UI handler relaxes it for its
+// hashed assets), including the 404 and 405 that ServeMux writes itself, and audits
+// those too: every request to an unknown route leaves one audit line.
+func (s *Server) wrap(mux *http.ServeMux, public bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if _, pattern := mux.Handler(r); pattern != "" {
@@ -60,7 +86,11 @@ func (s *Server) Handler() http.Handler {
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		mux.ServeHTTP(rec, r)
-		s.Audit.Log(audit.Event{Event: "deny", Peer: r.RemoteAddr, Engine: "route", Target: r.Method + " " + r.URL.Path, Status: rec.status, Reason: http.StatusText(rec.status)})
+		ev := audit.Event{Event: "deny", Peer: r.RemoteAddr, Engine: "route", Target: r.Method + " " + r.URL.Path, Status: rec.status, Reason: http.StatusText(rec.status)}
+		if public {
+			ev.ForwardedFor = r.Header.Get("X-Forwarded-For")
+		}
+		s.Audit.Log(ev)
 	})
 }
 
@@ -93,10 +123,34 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, engine, ta
 	ev := audit.Event{Peer: peer.Addr, Node: peer.Node, NodeKey: peer.NodeKey, Tags: peer.Tags, Login: peer.Login, Engine: engine, Target: target}
 	client, err := identity.Resolve(peer, r.Header.Get("Authorization"), snap)
 	if err != nil {
-		var d *identity.Denied
-		if !errors.As(err, &d) {
-			d = &identity.Denied{Status: http.StatusForbidden, Reason: err.Error()}
-		}
+		d := denied(err)
+		s.refuse(w, ev, d.Status, d.Reason)
+		return nil, false
+	}
+	ev.Client = client.Name
+	return &call{snap: snap, client: client, event: ev}, true
+}
+
+// denied returns the refusal err carries, a 403 for any other error.
+func denied(err error) *identity.Denied {
+	var d *identity.Denied
+	if !errors.As(err, &d) {
+		d = &identity.Denied{Status: http.StatusForbidden, Reason: err.Error()}
+	}
+	return d
+}
+
+func workloadEvent(r *http.Request, id workload.Identity) audit.Event {
+	return audit.Event{Peer: r.RemoteAddr, ForwardedFor: r.Header.Get("X-Forwarded-For"), Auth: id.Auth, Issuer: id.Issuer, Subject: id.Subject}
+}
+
+func (s *Server) authenticateWorkload(w http.ResponseWriter, r *http.Request, engine, target string) (*call, bool) {
+	snap := s.Store.Get()
+	client, id, err := s.Workload.Resolve(r, snap)
+	ev := workloadEvent(r, id)
+	ev.Engine, ev.Target = engine, target
+	if err != nil {
+		d := denied(err)
 		s.refuse(w, ev, d.Status, d.Reason)
 		return nil, false
 	}
@@ -140,8 +194,8 @@ func (s *Server) decode(w http.ResponseWriter, r *http.Request, c *call, v any) 
 	return true
 }
 
-func (s *Server) githubToken(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.authenticate(w, r, "github", "")
+func (s *Server) githubToken(w http.ResponseWriter, r *http.Request, auth authenticator) {
+	c, ok := auth(w, r, "github", "")
 	if !ok {
 		return
 	}
@@ -178,8 +232,8 @@ func (s *Server) githubToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) awsCreds(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.authenticate(w, r, "aws", "")
+func (s *Server) awsCreds(w http.ResponseWriter, r *http.Request, auth authenticator) {
+	c, ok := auth(w, r, "aws", "")
 	if !ok {
 		return
 	}
@@ -218,9 +272,9 @@ type secretResponse struct {
 	RotateBy  string     `json:"rotate_by"`
 }
 
-func (s *Server) secret(w http.ResponseWriter, r *http.Request) {
+func (s *Server) secret(w http.ResponseWriter, r *http.Request, auth authenticator) {
 	name := r.PathValue("name")
-	c, ok := s.authenticate(w, r, "static", name)
+	c, ok := auth(w, r, "static", name)
 	if !ok {
 		return
 	}
@@ -266,6 +320,28 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		out.Denied, ev.Reason = err.Error(), err.Error()
 	} else {
 		out.Client, ev.Client = c.Name, c.Name
+	}
+	s.Audit.Log(ev)
+	writeJSON(w, http.StatusOK, out)
+}
+
+type workloadWhoamiResponse struct {
+	workload.Identity
+	Client string `json:"client,omitempty"`
+	Denied string `json:"denied,omitempty"`
+}
+
+// workloadWhoami tells a public caller how its proof verifies, including why it would be
+// refused.
+func (s *Server) workloadWhoami(w http.ResponseWriter, r *http.Request) {
+	client, id, err := s.Workload.Resolve(r, s.Store.Get())
+	ev := workloadEvent(r, id)
+	ev.Event, ev.Engine, ev.Status = "whoami", "whoami", http.StatusOK
+	out := workloadWhoamiResponse{Identity: id}
+	if err != nil {
+		out.Denied, ev.Reason = err.Error(), err.Error()
+	} else {
+		out.Client, ev.Client = client.Name, client.Name
 	}
 	s.Audit.Log(ev)
 	writeJSON(w, http.StatusOK, out)

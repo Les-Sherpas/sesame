@@ -28,12 +28,28 @@ const grantSchema = z.discriminatedUnion('type', [
 ]);
 export type Grant = z.output<typeof grantSchema>;
 
-export const clientKindSchema = z.enum(['ci-repo', 'ci-repo-pr', 'operator']);
+/** One identity a workload proves on the public listener. */
+const federationSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('oidc'),
+    issuer: name,
+    subject: name,
+    claims: z.record(name, name).optional(),
+  }),
+  z.strictObject({ type: z.literal('aws'), role_arn: name }),
+  z.strictObject({ type: z.literal('key'), public_key: name }),
+]);
+export type Federation = z.output<typeof federationSchema>;
+
+export const clientKindSchema = z.enum(['ci-repo', 'ci-repo-pr', 'operator', 'workload']);
 export type ClientKind = z.output<typeof clientKindSchema>;
 
 const clientBase = { name, owner: z.string().min(1).optional(), allow: z.array(grantSchema) };
 
-/** An operator is a person on the tailnet; a CI client is a repository's broker handle. */
+/**
+ * An operator is a person on the tailnet; a CI client is a repository's broker handle; a
+ * workload proves itself on the public listener.
+ */
 const clientSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     ...clientBase,
@@ -47,6 +63,11 @@ const clientSchema = z.discriminatedUnion('kind', [
     kind: z.enum(['ci-repo', 'ci-repo-pr']),
     handle_events: z.array(name).min(1),
     handle_loaded: z.boolean(),
+  }),
+  z.strictObject({
+    ...clientBase,
+    kind: z.literal('workload'),
+    federation: z.array(federationSchema).min(1),
   }),
 ]);
 export type Client = z.output<typeof clientSchema>;

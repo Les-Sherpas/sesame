@@ -54,7 +54,7 @@ func HandleParam(client string) string { return Prefix + "handles/" + registry.S
 
 func (a *Admin) ciClient(name string) (*registry.Client, error) {
 	c, ok := a.Registry.Client(name)
-	if !ok || c.Kind == registry.KindOperator {
+	if !ok || !c.IsCI() {
 		return nil, fmt.Errorf("%q is not a CI client of the registry", name)
 	}
 	return c, nil

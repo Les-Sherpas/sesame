@@ -7,8 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Les-Sherpas/sesame/internal/client"
+	"github.com/Les-Sherpas/sesame/internal/registry"
 )
 
 type seen struct {
@@ -144,7 +148,7 @@ func TestWhoami(t *testing.T) {
 
 func TestRegistryCommands(t *testing.T) {
 	code, out, errs := sesame(t, nil, "registry", "check", "../../internal/registry/testdata/valid.yaml")
-	if code != 0 || !strings.HasPrefix(out, "ok: 4 clients") {
+	if code != 0 || !strings.HasPrefix(out, "ok: 1 issuers, 5 clients") {
 		t.Fatalf("check: %d %q %q", code, out, errs)
 	}
 	code, out, _ = sesame(t, nil, "ls", "--registry", "../../internal/registry/testdata/valid.yaml")
@@ -155,4 +159,45 @@ func TestRegistryCommands(t *testing.T) {
 		t.Fatal("unknown command must exit 2")
 	}
 	_ = io.Discard
+}
+
+func TestKeygen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mac.pem")
+	code, out, errb := sesame(t, nil, "keygen", path)
+	pub, ok := strings.CutPrefix(strings.TrimSpace(out), "public_key: ")
+	if code != 0 || !ok {
+		t.Fatalf("code %d out %q err %q", code, out, errb)
+	}
+	reg := "issuers: []\nclients:\n  - { name: mac-build, kind: workload, federation: [ { key: { public_key: \"" + pub + "\" } } ], allow: [] }\n"
+	if _, err := registry.Parse([]byte(reg)); err != nil {
+		t.Fatalf("keygen output is not a registry public_key: %v", err)
+	}
+	if code, _, _ := sesame(t, nil, "keygen", path); code != 1 {
+		t.Fatal("keygen must not overwrite a key")
+	}
+}
+
+func TestWorkloadEnvironmentErrors(t *testing.T) {
+	code, _, errb := sesame(t, map[string]string{"SESAME_AUTH": "k8s"}, "get", "x")
+	if code != 1 || !strings.Contains(errb, "SESAME_URL") {
+		t.Fatalf("code %d err %q", code, errb)
+	}
+	if code, _, _ := sesame(t, map[string]string{"SESAME_AUTH": "k8s"}, "ls", "--registry", "../../internal/registry/testdata/valid.yaml"); code != 0 {
+		t.Fatal("a command that does not call the broker ignores SESAME_AUTH")
+	}
+}
+
+func TestWorkloadWhoami(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"auth":"oidc","issuer":"https://kubernetes.default.svc.cluster.local","subject":"system:serviceaccount:a:b","client":"image-updater"}`))
+	}))
+	t.Cleanup(srv.Close)
+	var out bytes.Buffer
+	if err := cmdWhoami(context.Background(), &client.Client{BaseURL: srv.URL, HTTP: srv.Client()}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "auth:    oidc") || !strings.Contains(out.String(), "subject: system:serviceaccount:a:b") ||
+		!strings.Contains(out.String(), "client: image-updater") || strings.Contains(out.String(), "node:") {
+		t.Fatalf("out %q", out.String())
+	}
 }

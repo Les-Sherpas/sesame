@@ -20,13 +20,20 @@ const usage = `usage:
   sesame aws <role> [--export] [--duration seconds]
   sesame get <static-name>
   sesame whoami
+  sesame keygen <private-key-file>
   sesame ls [--registry path]
   sesame registry check <path>
   sesame admin handle issue|revoke <client> [--registry path]
   sesame admin material set <slot> [--registry path]     (value on stdin)
   sesame admin reload
   sesame proxy --hostname name [--authkey-file f] [--consume-authkey] [--ephemeral] [--state-dir d] [--listen addr]
-  sesame version`
+  sesame version
+
+environment:
+  SESAME_URL     broker URL (default: the tailnet name)
+  SESAME_HANDLE  a CI repository's handle
+  SESAME_AUTH    a workload's proof, with SESAME_URL=https://sesame.sherpas.com:
+                 k8s[:<token file>] | github-actions | aws | key:<client>:<private key file>`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -40,17 +47,15 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	c := client.FromEnv(getenv)
 	var err error
 	switch args[0] {
-	case "mint":
-		err = cmdMint(ctx, c, args[1:], stdout)
-	case "aws":
-		err = cmdAWS(ctx, c, args[1:], stdout)
-	case "get":
-		err = cmdGet(ctx, c, args[1:], stdout)
-	case "whoami":
-		err = cmdWhoami(ctx, c, stdout)
+	case "mint", "aws", "get", "whoami":
+		var c *client.Client
+		if c, err = client.FromEnv(getenv); err == nil {
+			err = brokerCommand(ctx, c, args, stdout)
+		}
+	case "keygen":
+		err = cmdKeygen(args[1:], stdout)
 	case "ls":
 		err = cmdLs(args[1:], stdout)
 	case "registry":
@@ -70,4 +75,17 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 		return 1
 	}
 	return 0
+}
+
+func brokerCommand(ctx context.Context, c *client.Client, args []string, stdout io.Writer) error {
+	switch args[0] {
+	case "mint":
+		return cmdMint(ctx, c, args[1:], stdout)
+	case "aws":
+		return cmdAWS(ctx, c, args[1:], stdout)
+	case "get":
+		return cmdGet(ctx, c, args[1:], stdout)
+	default:
+		return cmdWhoami(ctx, c, stdout)
+	}
 }

@@ -163,8 +163,8 @@ func parseHandles(b []byte, reg *registry.Registry) (map[string]string, error) {
 			delete(handles, hash)
 			continue
 		}
-		if c.Kind == registry.KindOperator {
-			return nil, fmt.Errorf("%q is an operator, not a CI client", name)
+		if !c.IsCI() {
+			return nil, fmt.Errorf("%q is a %s client, not a CI client", name, c.Kind)
 		}
 	}
 	return handles, nil
