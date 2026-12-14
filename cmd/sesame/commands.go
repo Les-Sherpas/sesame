@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -17,6 +18,10 @@ import (
 )
 
 const owner = "Les-Sherpas"
+
+// stsValue is the alphabet of STS access key ids, secret keys and session tokens
+// (base64): nothing in it is special to a POSIX shell inside single quotes.
+var stsValue = regexp.MustCompile(`^[A-Za-z0-9/+=]+$`)
 
 type permFlag map[string]string
 
@@ -89,6 +94,16 @@ func cmdAWS(ctx context.Context, c *client.Client, args []string, stdout io.Writ
 		return err
 	}
 	if *export {
+		// The output is eval'd: a value outside the STS alphabet is refused, never quoted.
+		for _, v := range []struct{ name, value string }{
+			{"AWS_ACCESS_KEY_ID", creds.AccessKeyID},
+			{"AWS_SECRET_ACCESS_KEY", creds.SecretAccessKey},
+			{"AWS_SESSION_TOKEN", creds.SessionToken},
+		} {
+			if !stsValue.MatchString(v.value) {
+				return fmt.Errorf("the broker returned an %s that is not an STS credential (empty, or outside [A-Za-z0-9/+=]): refusing to print it for eval", v.name)
+			}
+		}
 		fmt.Fprintf(stdout, "export AWS_ACCESS_KEY_ID='%s'\nexport AWS_SECRET_ACCESS_KEY='%s'\nexport AWS_SESSION_TOKEN='%s'\n",
 			creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken)
 		return nil

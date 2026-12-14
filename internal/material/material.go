@@ -42,6 +42,9 @@ type Snapshot struct {
 	Static    map[string]string
 	RotatedAt map[string]time.Time
 	Digest    string
+	// RegistrySHA256 is the lowercase hex SHA-256 of the machine-credentials.yaml bytes
+	// in service: `sha256sum machine-credentials.yaml` on the reviewed commit matches it.
+	RegistrySHA256 string
 }
 
 func HashHandle(handle string) string {
@@ -77,7 +80,10 @@ func Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot, error) {
 			return nil, err
 		}
 		errs = append(errs, err)
-		s.Registry = prev.Registry
+		s.Registry, s.RegistrySHA256 = prev.Registry, prev.RegistrySHA256
+	} else {
+		sum := sha256.Sum256(policy[RegistryFile])
+		s.RegistrySHA256 = hex.EncodeToString(sum[:])
 	}
 	runtime, err := readDir(runtimeDir)
 	s.Digest = digest(policy, runtime)

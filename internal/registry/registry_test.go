@@ -111,6 +111,22 @@ func TestRejects(t *testing.T) {
 		"node key pinned to two operators": `
   - { name: o1, kind: operator, headscale_login: x, node_keys: ["nodekey:` + strings.Repeat("ab", 32) + `"], allow: [] }
   - { name: o2, kind: operator, headscale_login: y, node_keys: ["nodekey:` + strings.Repeat("ab", 32) + `"], allow: [] }`,
+		"role suffix with a second colon": `
+  - { name: a:b:c, kind: ci-repo, handle_events: [manual], allow: [] }`,
+		"ci write on sherpas-gitops": `
+  - { name: sherpas-flock, kind: ci-repo, handle_events: [push], allow: [ { github: { repo: sherpas-gitops, permissions: { contents: write } } } ] }`,
+		"ci write on sherpas-gitops even on tag": `
+  - { name: sherpas-flock, kind: ci-repo, handle_events: [tag], allow: [ { github: { repo: sherpas-gitops, permissions: { pull_requests: write } } } ] }`,
+		"ci write on sherpas-infrastructure": `
+  - { name: a, kind: ci-repo, handle_events: [manual], allow: [ { github: { repo: sherpas-infrastructure, permissions: { contents: read, issues: write } } } ] }`,
+		"ci write on sherpas-eks-gitops": `
+  - { name: a, kind: ci-repo, handle_events: [cron], allow: [ { github: { repo: sherpas-eks-gitops, permissions: { contents: write } } } ] }`,
+		"ci write on sesame from another repo": `
+  - { name: a, kind: ci-repo, handle_events: [tag], allow: [ { github: { repo: sesame, permissions: { contents: write } } } ] }`,
+		"own release client exposed beyond tag": `
+  - { name: sesame, kind: ci-repo, handle_events: [manual, tag], allow: [ { github: { repo: sesame, permissions: { contents: write } } } ] }`,
+		"role client writing its own protected repo": `
+  - { name: sesame:release, kind: ci-repo, handle_events: [tag], allow: [ { github: { repo: sesame, permissions: { contents: write } } } ] }`,
 	}
 	for name, clients := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -118,6 +134,20 @@ func TestRejects(t *testing.T) {
 				t.Fatal("Parse accepted an invalid registry")
 			}
 		})
+	}
+}
+
+func TestProtectedRepoGrantsAccepted(t *testing.T) {
+	r, err := Parse([]byte(base + `
+  - { name: sesame, kind: ci-repo, handle_events: [tag], allow: [ { github: { repo: sesame, permissions: { contents: write } } } ] }
+  - { name: sesame:smoke, kind: ci-repo, handle_events: [manual], allow: [ { github: { repo: sesame, permissions: { contents: read } } } ] }
+  - { name: sherpas-api, kind: ci-repo, handle_events: [push], allow: [ { github: { repo: sherpas-eks-gitops, permissions: { contents: read } } } ] }
+  - { name: o, kind: operator, headscale_login: x, allow: [ { github: { repo: sherpas-gitops, permissions: { contents: write } } } ] }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := r.Client("sesame:smoke"); c.WoodpeckerSecret() != "sesame_client_smoke" {
+		t.Fatalf("smoke secret = %s", c.WoodpeckerSecret())
 	}
 }
 
@@ -155,6 +185,9 @@ func TestNames(t *testing.T) {
 	push, _ := r.Client("sherpas-api")
 	if pr.WoodpeckerSecret() != "sesame_client_pr" || push.WoodpeckerSecret() != "sesame_client" {
 		t.Fatal("WoodpeckerSecret")
+	}
+	if c := (&Client{Name: "sesame:smoke-linux", Kind: KindCIRepo}); c.WoodpeckerSecret() != "sesame_client_smoke_linux" || RepoOf(c.Name) != "sesame" {
+		t.Fatalf("role client: secret %s, repo %s", c.WoodpeckerSecret(), RepoOf(c.Name))
 	}
 	for _, bad := range []string{"", ".", "..", "a/b", "a b"} {
 		if ValidRepo(bad) {

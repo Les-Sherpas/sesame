@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -209,6 +211,37 @@ func TestReloadWithoutPreviousSnapshot(t *testing.T) {
 	write(t, policy, RegistryFile, "clients: [ { name: x, kind: robot } ]\n")
 	if s, err := Reload(nil, policy, runtime); s != nil || err == nil {
 		t.Fatal("with no registry to serve, Reload must return no snapshot")
+	}
+}
+
+func TestReloadReportsTheSHA256OfTheRegistryInService(t *testing.T) {
+	policy, runtime := dirs(t)
+	reg, err := os.ReadFile(filepath.Join(policy, RegistryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(reg)
+	want := hex.EncodeToString(sum[:])
+	s, err := Load(policy, runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.RegistrySHA256 != want {
+		t.Fatalf("registry sha256 = %q, want %q", s.RegistrySHA256, want)
+	}
+	// A registry that does not parse leaves the previous one in service, and its hash.
+	write(t, policy, RegistryFile, "clients: [ { name: x, kind: robot } ]\n")
+	next, err := Reload(s, policy, runtime)
+	if err == nil || next.RegistrySHA256 != want {
+		t.Fatalf("broken registry: sha256 = %q, err %v; want the previous %q", next.RegistrySHA256, err, want)
+	}
+	// A changed registry that parses is reported by its own hash.
+	changed := append(reg, []byte("# reviewed change\n")...)
+	write(t, policy, RegistryFile, string(changed))
+	next, err = Reload(s, policy, runtime)
+	sum = sha256.Sum256(changed)
+	if err != nil || next.RegistrySHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("changed registry: sha256 = %q, err %v", next.RegistrySHA256, err)
 	}
 }
 

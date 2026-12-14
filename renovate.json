@@ -1,0 +1,31 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":dependencyDashboard"],
+  "pinDigests": true,
+  "rangeStrategy": "pin",
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "postUpdateOptions": ["gomodTidy", "gomodUpdateImportPaths"],
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": { "minimumReleaseAge": null, "labels": ["security"] },
+  "labels": ["dependencies"],
+  "schedule": ["on saturday and sunday"],
+  "packageRules": [
+    {
+      "description": "One PR a week for the Go modules, one for the web UI's npm packages.",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "go modules"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "web npm packages"
+    },
+    {
+      "description": "The images the pipelines and the Dockerfile run: tag and digest move together.",
+      "matchManagers": ["woodpecker", "dockerfile"],
+      "groupName": "pipeline and base images"
+    }
+  ]
+}

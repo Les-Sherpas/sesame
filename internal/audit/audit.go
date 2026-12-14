@@ -24,9 +24,10 @@ type Event struct {
 	Scope   map[string]string `json:"scope,omitempty"`
 	Status  int               `json:"status,omitempty"`
 	Reason  string            `json:"reason,omitempty"`
-	// Digest and Handles describe the snapshot a reload put in service.
-	Digest  string `json:"digest,omitempty"`
-	Handles *int   `json:"handles,omitempty"`
+	// Digest, RegistrySHA256 and Handles describe the snapshot a reload put in service.
+	Digest         string `json:"digest,omitempty"`
+	RegistrySHA256 string `json:"registry_sha256,omitempty"`
+	Handles        *int   `json:"handles,omitempty"`
 }
 
 type Logger struct {

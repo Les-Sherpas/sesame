@@ -1,0 +1,8 @@
+# gitleaks configuration for the `secrets` step of .woodpecker/check.yaml.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "WireGuard node public keys (nodekey:<64 hex>): public, `tailscale status` prints them; the registry pins them."
+regexTarget = "match"
+regexes = ['''nodekey:[0-9a-f]{64}''']

@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config';
 
 // `pnpm dev` proxies the API to the broker over the tailnet, so the broker sees the
 // developer's own laptop identity, exactly as it sees the built UI's visitors.
-const broker = process.env.SESAME_URL ?? 'http://sesame';
+const broker = process.env.SESAME_URL ?? 'http://sesame.nodes.sherpas.com';
 
 export default defineConfig({
   // The broker mounts the UI at /ui/ (internal/ui.Prefix).
