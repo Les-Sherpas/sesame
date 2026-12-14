@@ -157,9 +157,9 @@ func TestWorkloadRefusesBrokerAWSPrincipals(t *testing.T) {
 // a gpg-key.
 func TestWorkloadStatics(t *testing.T) {
 	cases := map[string]struct{ static, want string }{
-		"write-scoped":  {"pkg-write", "a workload gets only a read-scoped static secret"},
-		"gpg-key":       {"apt-key", "a workload gets no gpg-key static secret"},
-		"without scope": {"p12", "a workload gets only a read-scoped static secret"},
+		"write-scoped":  {"pkg-write", "a workload gets only a read-only static secret"},
+		"gpg-key":       {"apt-key", "a workload gets only a read-only static secret"},
+		"without scope": {"p12", "a workload gets only a read-only static secret"},
 	}
 	// apt-key is read-scoped: a gpg-key is refused whatever its scopes.
 	statics := strings.Replace(base, "aws_roles:", `  - { name: apt-key, kind: gpg-key, scopes: [read:packages], owner: o, rotate_by: 2027-06-01 }

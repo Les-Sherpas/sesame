@@ -283,6 +283,9 @@ func cmdRegistry(args []string, stdout io.Writer) error {
 	for _, w := range r.Warnings() {
 		fmt.Fprintln(stdout, "warning:", w)
 	}
+	if faults := r.TagOnlyWrites(); len(faults) != 0 {
+		return fmt.Errorf("registry: write statics on tag or manual events only:\n%w", errors.Join(faults...))
+	}
 	fmt.Fprintf(stdout, "ok: %d issuers, %d clients, %d static secrets, %d aws roles, %d registered\n",
 		len(r.Issuers), len(r.Clients), len(r.StaticSecrets), len(r.AWSRoles), len(r.Registered))
 	return nil

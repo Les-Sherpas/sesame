@@ -146,8 +146,11 @@ func TestHTTPServerTimeouts(t *testing.T) {
 func TestMaterialOptions(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	o, err := materialOptions(env(nil))
-	if err != nil || o.SigningKey != nil {
+	if err != nil || o.SigningKey != nil || o.EnforceTagOnlyWrites {
 		t.Fatalf("unset: %+v, %v", o, err)
+	}
+	if o, err := materialOptions(env(map[string]string{"REGISTRY_ENFORCE_TAG_ONLY_WRITES": "true"})); err != nil || !o.EnforceTagOnlyWrites {
+		t.Fatalf("enforce: %+v, %v", o, err)
 	}
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	der, _ := x509.MarshalPKIXPublicKey(&k.PublicKey)
@@ -160,6 +163,7 @@ func TestMaterialOptions(t *testing.T) {
 		{"MATERIAL_SIGNING_PUBLIC_KEY": "not a key"},
 		{"MATERIAL_SIGNATURE_MAX_AGE": "-1h"},
 		{"MATERIAL_SIGNATURE_MAX_AGE": "a week"},
+		{"REGISTRY_ENFORCE_TAG_ONLY_WRITES": "yes please"},
 	} {
 		if _, err := materialOptions(env(bad)); err == nil {
 			t.Fatalf("%v accepted", bad)

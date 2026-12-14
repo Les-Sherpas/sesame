@@ -61,6 +61,9 @@ func newHTTPServer(h http.Handler) *http.Server {
 // materialOptions reads how to trust the mounted files: MATERIAL_SIGNING_PUBLIC_KEY, the
 // PEM public key of KMS alias/sesame-material-signing, makes the registry and handles
 // signatures mandatory; MATERIAL_SIGNATURE_MAX_AGE (a Go duration) bounds their age.
+// REGISTRY_ENFORCE_TAG_ONLY_WRITES=true refuses a registry that gives a write static to a
+// client on push, cron or pull_request events (registry.TagOnlyWrites); unset, the broker
+// logs a registry_warning event for each.
 func materialOptions(getenv func(string) string) (material.Options, error) {
 	o := material.Options{Now: time.Now}
 	if pemKey := getenv("MATERIAL_SIGNING_PUBLIC_KEY"); pemKey != "" {
@@ -77,7 +80,21 @@ func materialOptions(getenv func(string) string) (material.Options, error) {
 		}
 		o.MaxAge = d
 	}
+	if v := getenv("REGISTRY_ENFORCE_TAG_ONLY_WRITES"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return o, fmt.Errorf("REGISTRY_ENFORCE_TAG_ONLY_WRITES %q is not a boolean", v)
+		}
+		o.EnforceTagOnlyWrites = b
+	}
 	return o, nil
+}
+
+// logRegistryWarnings logs one registry_warning event per fault the broker serves anyway.
+func logRegistryWarnings(log *audit.Logger, s *material.Snapshot) {
+	for _, w := range s.RegistryWarnings {
+		log.Log(audit.Event{Event: "registry_warning", RegistrySHA256: s.RegistrySHA256, Reason: w})
+	}
 }
 
 func main() {
@@ -193,6 +210,7 @@ func run() error {
 		start.Reason = "start (material signatures not checked: MATERIAL_SIGNING_PUBLIC_KEY is unset)"
 	}
 	log.Log(start)
+	logRegistryWarnings(log, snap)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -258,6 +276,7 @@ func run() error {
 			return
 		}
 		log.Log(reloadEvent("reload", "mounted files changed", s))
+		logRegistryWarnings(log, s)
 	})
 
 	owner := env("GITHUB_OWNER", "Les-Sherpas")

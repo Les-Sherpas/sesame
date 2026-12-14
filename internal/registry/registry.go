@@ -26,6 +26,8 @@ const (
 	Wildcard     = "*"
 	// KindGPGKey is the static secret kind the apt signing oracle signs with.
 	KindGPGKey = "gpg-key"
+	// KindClassicPAT is a GitHub classic personal access token; its scopes are declared.
+	KindClassicPAT = "github-pat-classic"
 )
 
 // AppPermissions is what the GitHub App les-sherpas-woodpecker-ci (App ID 6134022)
@@ -54,6 +56,11 @@ var (
 	// A GitHub login: what `owner` holds. The SSM document of the infrastructure repo
 	// interpolates it into a root shell, so nothing else may pass (ARCH-13).
 	githubLogin = regexp.MustCompile(`^[A-Za-z0-9](-?[A-Za-z0-9])*$`)
+	// readScopes are the classic PAT scopes that only read. Any other scope may write.
+	readScopes = []string{"read:packages", "read:org", "read:user"}
+	// branchEvents are the handle events any branch, schedule or pull request reaches: a
+	// client exposed on one holds no write-scoped static. Writes run on tag or manual.
+	branchEvents = []string{"push", "cron", "pull_request"}
 )
 
 type Registry struct {
@@ -583,11 +590,8 @@ func (c Client) validateGrant(g Grant, wild wildcards, statics map[string]Static
 		if c.Kind == KindCIRepoPR && !readOnly(s) {
 			return errors.New("a pull-request client gets only a read-scoped static secret")
 		}
-		if c.Kind == KindWorkload && s.Kind == KindGPGKey {
-			return errors.New("a workload gets no gpg-key static secret")
-		}
 		if c.Kind == KindWorkload && !readOnly(s) {
-			return errors.New("a workload gets only a read-scoped static secret")
+			return fmt.Errorf("static %q (%s) can write: a workload gets only a read-only static secret", s.Name, scopeOf(s))
 		}
 	case g.AptSign != nil:
 		if c.Kind == KindCIRepoPR {
@@ -625,15 +629,68 @@ func (c Client) releasesItself(repo string) bool {
 	return c.Kind == KindCIRepo && c.Name == repo && slices.Equal(c.HandleEvents, []string{"tag"})
 }
 
-// readOnly holds for a secret whose every declared scope is a read scope.
+// readOnly holds for a static secret that provably cannot write: a classic PAT whose
+// every scope is in readScopes. Every other kind, known or not, may write.
 func readOnly(s StaticSecret) bool {
-	if len(s.Scopes) == 0 {
+	if s.Kind != KindClassicPAT || len(s.Scopes) == 0 {
 		return false
 	}
 	for _, sc := range s.Scopes {
-		if !strings.HasPrefix(sc, "read:") {
+		if !slices.Contains(readScopes, sc) {
 			return false
 		}
 	}
 	return true
+}
+
+// scopeOf describes a static secret for an error: its kind and declared scopes.
+func scopeOf(s StaticSecret) string {
+	if len(s.Scopes) == 0 {
+		return "kind " + s.Kind
+	}
+	return "kind " + s.Kind + ", scopes " + strings.Join(s.Scopes, ",")
+}
+
+// TagOnlyWrites lists the clients that break the rule "write statics on tag or manual
+// events only": a client whose handle_events hold push, cron or pull_request may hold
+// no static that can write (see readOnly), and no static "*". A publishing repository
+// gets a second client, <repo>:publish, with handle_events [tag]. `sesame registry check`
+// refuses a registry with any; the broker refuses it with
+// REGISTRY_ENFORCE_TAG_ONLY_WRITES=true and logs it otherwise. A workload, which has no
+// handle_events, is refused any such static by Parse itself.
+func (r *Registry) TagOnlyWrites() []error {
+	var errs []error
+	for _, c := range r.Clients {
+		var exposed []string
+		for _, e := range c.HandleEvents {
+			if slices.Contains(branchEvents, e) {
+				exposed = append(exposed, e)
+			}
+		}
+		if len(exposed) == 0 {
+			continue
+		}
+		publish := RepoOf(c.Name) + ":publish"
+		fix := fmt.Sprintf("move it to a tag-only %s client (kind %s, handle_events [tag])", publish, KindCIRepo)
+		if c.Name == publish {
+			fix = fmt.Sprintf("make %s tag-only (handle_events [tag])", publish)
+		}
+		for _, g := range c.Grants(true) {
+			if g.Static == nil {
+				continue
+			}
+			if g.Static.Name == Wildcard {
+				errs = append(errs, fmt.Errorf("client %q: handle_events %s: static %q covers every static, write-scoped ones included: %s", c.Name, strings.Join(exposed, ","), Wildcard, fix))
+				continue
+			}
+			s, ok := r.Static(g.Static.Name)
+			if !ok {
+				continue // validate refuses a static absent from static_secrets
+			}
+			if !readOnly(*s) {
+				errs = append(errs, fmt.Errorf("client %q: handle_events %s: static %q (%s) can write: %s", c.Name, strings.Join(exposed, ","), s.Name, scopeOf(*s), fix))
+			}
+		}
+	}
+	return errs
 }

@@ -17,7 +17,7 @@ import (
 )
 
 // Event values: grant, deny, error, whoami, reload, reload_failed, tls_reload,
-// tls_reload_failed, rotate_by_breach, heartbeat.
+// tls_reload_failed, rotate_by_breach, registry_warning, heartbeat.
 type Event struct {
 	Time    time.Time `json:"ts"`
 	Seq     uint64    `json:"seq"`
