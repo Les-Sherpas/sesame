@@ -1,0 +1,142 @@
+package registry
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"strings"
+	"testing"
+
+	"github.com/Les-Sherpas/sesame/internal/jwks/jwkstest"
+)
+
+var edKey = "ed25519:" + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+
+func issuersYAML(t *testing.T) string {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `
+issuers:
+  - name: k3s
+    url: https://kubernetes.default.svc.cluster.local
+    jwks: '` + jwkstest.JSON(map[string]crypto.PublicKey{"k1": &k.PublicKey}) + `'
+  - { name: gha, url: https://token.actions.githubusercontent.com, jwks_uri: https://token.actions.githubusercontent.com/.well-known/jwks }
+`
+}
+
+func TestWorkloadParses(t *testing.T) {
+	r, err := Parse([]byte(issuersYAML(t) + base + `
+  - name: w
+    kind: workload
+    owner: o
+    federation:
+      - oidc: { issuer: k3s, subject: "system:serviceaccount:a:b" }
+      - oidc: { issuer: gha, subject: "repo:Les-Sherpas/sesame:ref:refs/heads/main", claims: { repository_owner_id: "80389571" } }
+      - aws: { role_arn: "arn:aws:iam::226016658082:role/report-lambda" }
+      - key: { public_key: "` + edKey + `" }
+    allow:
+      - static: { name: pkg-read }
+      - github: { repo: sherpas-gitops, permissions: { contents: read } }
+      - aws: { role: apt-publisher }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k3s, ok := r.Issuer("k3s")
+	if !ok || len(k3s.Keys) != 1 {
+		t.Fatalf("k3s issuer = %+v, %v", k3s, ok)
+	}
+	if gha, ok := r.IssuerByURL("https://token.actions.githubusercontent.com"); !ok || gha.Name != "gha" || gha.Keys != nil {
+		t.Fatalf("gha issuer = %+v, %v", gha, ok)
+	}
+	c, _ := r.Client("w")
+	if c.IsCI() || len(c.Federation[3].Key.Key) != 32 {
+		t.Fatalf("workload = %+v", c)
+	}
+	if ci, _ := Parse([]byte(base + `
+  - { name: a, kind: ci-repo, handle_events: [push], allow: [] }`)); !ci.Clients[0].IsCI() {
+		t.Fatal("a ci-repo client is CI")
+	}
+}
+
+func TestWorkloadRejects(t *testing.T) {
+	w := func(federation, allow string) string {
+		return `
+  - { name: w, kind: workload, federation: [ ` + federation + ` ], allow: [ ` + allow + ` ] }`
+	}
+	k3s := `{ oidc: { issuer: k3s, subject: s } }`
+	cases := map[string]string{
+		"no federation": `
+  - { name: w, kind: workload, allow: [] }`,
+		"federation on a ci-repo": `
+  - { name: a, kind: ci-repo, handle_events: [push], federation: [ ` + k3s + ` ], allow: [] }`,
+		"federation on an operator": `
+  - { name: o, kind: operator, headscale_login: x, federation: [ ` + k3s + ` ], allow: [] }`,
+		"name with a colon": `
+  - { name: "w:x", kind: workload, federation: [ ` + k3s + ` ], allow: [] }`,
+		"handle_events": `
+  - { name: w, kind: workload, handle_events: [push], federation: [ ` + k3s + ` ], allow: [] }`,
+		"headscale_login": `
+  - { name: w, kind: workload, headscale_login: x, federation: [ ` + k3s + ` ], allow: [] }`,
+		"node_keys": `
+  - { name: w, kind: workload, node_keys: ["nodekey:` + strings.Repeat("ab", 32) + `"], federation: [ ` + k3s + ` ], allow: [] }`,
+		"wildcard static":           w(k3s, `{ static: { name: "*" } }`),
+		"wildcard repo":             w(k3s, `{ github: { repo: "*", permissions: { contents: read } } }`),
+		"wildcard role":             w(k3s, `{ aws: { role: "*" } }`),
+		"write on a protected repo": w(k3s, `{ github: { repo: sherpas-gitops, permissions: { contents: write } } }`),
+		"two methods in one entry":  w(`{ oidc: { issuer: k3s, subject: s }, aws: { role_arn: "arn:aws:iam::226016658082:role/r" } }`, ``),
+		"empty entry":               w(`{}`, ``),
+		"unknown issuer":            w(`{ oidc: { issuer: nope, subject: s } }`, ``),
+		"empty subject":             w(`{ oidc: { issuer: k3s, subject: "" } }`, ``),
+		"claim the broker checks":   w(`{ oidc: { issuer: k3s, subject: s, claims: { aud: x } } }`, ``),
+		"empty claim value":         w(`{ oidc: { issuer: k3s, subject: s, claims: { repository: "" } } }`, ``),
+		"role with a path":          w(`{ aws: { role_arn: "arn:aws:iam::226016658082:role/path/r" } }`, ``),
+		"not an IAM ARN":            w(`{ aws: { role_arn: "arn:aws:sts::226016658082:assumed-role/r/s" } }`, ``),
+		"short account id":          w(`{ aws: { role_arn: "arn:aws:iam::2260:role/r" } }`, ``),
+		"key without prefix":        w(`{ key: { public_key: "`+strings.TrimPrefix(edKey, "ed25519:")+`" } }`, ``),
+		"key too short":             w(`{ key: { public_key: "ed25519:AAAA" } }`, ``),
+		"same subject twice": `
+  - { name: w1, kind: workload, federation: [ { oidc: { issuer: k3s, subject: s } } ], allow: [] }
+  - { name: w2, kind: workload, federation: [ { oidc: { issuer: k3s, subject: s, claims: { x: y } } } ], allow: [] }`,
+		"same role twice": `
+  - { name: w1, kind: workload, federation: [ { aws: { role_arn: "arn:aws:iam::226016658082:role/r" } } ], allow: [] }
+  - { name: w2, kind: workload, federation: [ { aws: { role_arn: "arn:aws:iam::226016658082:role/r" } } ], allow: [] }`,
+		"same key twice": `
+  - { name: w1, kind: workload, federation: [ { key: { public_key: "` + edKey + `" } } ], allow: [] }
+  - { name: w2, kind: workload, federation: [ { key: { public_key: "` + edKey + `" } } ], allow: [] }`,
+	}
+	for name, clients := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse([]byte(issuersYAML(t) + base + clients)); err == nil {
+				t.Fatal("Parse accepted an invalid registry")
+			}
+		})
+	}
+}
+
+func TestIssuerRejects(t *testing.T) {
+	k, _ := rsa.GenerateKey(rand.Reader, 2048)
+	weak, _ := rsa.GenerateKey(rand.Reader, 1024)
+	good := jwkstest.JSON(map[string]crypto.PublicKey{"k": &k.PublicKey})
+	cases := map[string]string{
+		"http url":             `[ { name: a, url: "http://x.example", jwks: '` + good + `' } ]`,
+		"url with a query":     `[ { name: a, url: "https://x.example/?a=b", jwks: '` + good + `' } ]`,
+		"no keys":              `[ { name: a, url: "https://x.example" } ]`,
+		"both keys and uri":    `[ { name: a, url: "https://x.example", jwks: '` + good + `', jwks_uri: "https://x.example/jwks" } ]`,
+		"http jwks_uri":        `[ { name: a, url: "https://x.example", jwks_uri: "http://x.example/jwks" } ]`,
+		"weak inline key only": `[ { name: a, url: "https://x.example", jwks: '` + jwkstest.JSON(map[string]crypto.PublicKey{"w": &weak.PublicKey}) + `' } ]`,
+		"bad name":             `[ { name: "A B", url: "https://x.example", jwks: '` + good + `' } ]`,
+		"duplicate name":       `[ { name: a, url: "https://x.example", jwks: '` + good + `' }, { name: a, url: "https://y.example", jwks: '` + good + `' } ]`,
+		"duplicate url":        `[ { name: a, url: "https://x.example", jwks: '` + good + `' }, { name: b, url: "https://x.example", jwks: '` + good + `' } ]`,
+	}
+	for name, issuers := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse([]byte("issuers: " + issuers + "\n" + base)); err == nil {
+				t.Fatal("Parse accepted an invalid issuer")
+			}
+		})
+	}
+}

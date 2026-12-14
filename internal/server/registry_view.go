@@ -29,12 +29,12 @@ type registryResponse struct {
 // clientView holds headscale_login and node_keys (public WireGuard keys) for an operator
 // only, handle_events and handle_loaded for a CI client only, federation for a workload only.
 type clientView struct {
-	Name           string      `json:"name"`
-	Kind           string      `json:"kind"`
-	Owner          string      `json:"owner,omitempty"`
-	HeadscaleLogin string      `json:"headscale_login,omitempty"`
-	NodeKeys       []string    `json:"node_keys,omitempty"`
-	HandleEvents   []string    `json:"handle_events,omitempty"`
+	Name           string           `json:"name"`
+	Kind           string           `json:"kind"`
+	Owner          string           `json:"owner,omitempty"`
+	HeadscaleLogin string           `json:"headscale_login,omitempty"`
+	NodeKeys       []string         `json:"node_keys,omitempty"`
+	HandleEvents   []string         `json:"handle_events,omitempty"`
 	HandleLoaded   *bool            `json:"handle_loaded,omitempty"`
 	Federation     []federationView `json:"federation,omitempty"`
 	Allow          []grantView      `json:"allow"`

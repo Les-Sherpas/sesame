@@ -123,6 +123,35 @@
           "name": "*"
         }
       ]
+    },
+    {
+      "name": "deploy-bot",
+      "kind": "workload",
+      "owner": "loup-peluso",
+      "federation": [
+        {
+          "type": "oidc",
+          "issuer": "github-actions",
+          "subject": "repo:Les-Sherpas/sesame:ref:refs/heads/main",
+          "claims": {
+            "repository_owner_id": "80389571"
+          }
+        },
+        {
+          "type": "aws",
+          "role_arn": "arn:aws:iam::226016658082:role/deploy-bot"
+        },
+        {
+          "type": "key",
+          "public_key": "ed25519:1OCpF6oPTec0bA0FmgR_1JZiJuCHANUerdilitNFIms"
+        }
+      ],
+      "allow": [
+        {
+          "type": "static",
+          "name": "github-packages-read"
+        }
+      ]
     }
   ],
   "static_secrets": [
