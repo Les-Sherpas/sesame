@@ -103,8 +103,12 @@ func sessionName(client, requestID string) string {
 	return s + "-" + requestID[:min(len(requestID), 8)]
 }
 
-// sourceIdentity is the client's name in the alphabet STS accepts ([\w+=,.@-], 2..64).
+// sourceIdentity is the client's name in the alphabet STS accepts ([\w+=,.@-], 2..64):
+// ':' becomes '.', and a one-character name gets '_', which no client name holds.
 func sourceIdentity(client string) string {
 	s := strings.ReplaceAll(client, ":", ".")
+	if len(s) < 2 {
+		s += "_"
+	}
 	return s[:min(len(s), 64)]
 }

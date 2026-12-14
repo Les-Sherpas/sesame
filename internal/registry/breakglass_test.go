@@ -79,6 +79,18 @@ func TestLegacyOperatorWildcardsWarn(t *testing.T) {
 	}
 }
 
+func TestNamedGPGKeyStaticWarns(t *testing.T) {
+	// Today's mimic grant: kept until mimic signs through apt_sign, flagged meanwhile.
+	r, err := Parse([]byte(p2base + `
+  - { name: mimic, kind: ci-repo, owner: loup-peluso, handle_events: [tag], allow: [ { static: { name: apt-key } } ] }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := r.Warnings(); len(w) != 1 || !strings.Contains(w[0], `static "apt-key" vends a gpg-key`) {
+		t.Fatalf("warnings = %v", w)
+	}
+}
+
 func TestRejectsP2(t *testing.T) {
 	key := p256Key(t)
 	edPub, _, _ := ed25519.GenerateKey(rand.Reader)

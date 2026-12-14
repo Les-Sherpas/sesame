@@ -79,10 +79,14 @@ func TestAWSAndStatic(t *testing.T) {
 	if AWS(omp, false, "ecr-push") == nil || AWS(api, false, "apt-publisher") == nil {
 		t.Fatal("ungranted role allowed")
 	}
-	if Static(omp, false, "macos-signing-p12") != nil || Static(op, false, "github-packages-write") != nil {
+	static := func(name string) *registry.StaticSecret {
+		s, _ := r.Static(name)
+		return s
+	}
+	if Static(omp, false, static("macos-signing-p12")) != nil || Static(op, false, static("github-packages-write")) != nil {
 		t.Fatal("granted static refused")
 	}
-	if Static(omp, false, "github-packages-write") == nil {
+	if Static(omp, false, static("github-packages-write")) == nil {
 		t.Fatal("ungranted static allowed")
 	}
 }
@@ -91,6 +95,7 @@ func TestBreakGlass(t *testing.T) {
 	r, err := registry.Parse([]byte(`
 static_secrets:
   - { name: apt-key, kind: gpg-key, owner: o, rotate_by: 2027-06-01 }
+  - { name: pat, kind: github-pat-classic, scopes: [read:packages], owner: o, rotate_by: 2027-06-01 }
 aws_roles:
   - { name: apt-publisher }
 clients:
@@ -112,6 +117,7 @@ clients:
     handle_events: [tag]
     allow:
       - apt_sign: { key: apt-key, suites: [mimic] }
+      - static: { name: apt-key }
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -132,10 +138,25 @@ clients:
 	if AWS(op, false, "apt-publisher") != nil {
 		t.Fatal("named daily role refused")
 	}
-	if Static(op, false, "apt-key") == nil || Static(op, true, "apt-key") != nil {
+	static := func(name string) *registry.StaticSecret {
+		s, _ := r.Static(name)
+		return s
+	}
+	if Static(op, false, static("pat")) == nil || Static(op, true, static("pat")) != nil {
 		t.Fatal("wildcard static: daily must refuse, break-glass must allow")
 	}
+	// The apt signing key stays in the broker: a wildcard never vends it, even behind a
+	// step-up; only a grant naming it does, until its consumer signs through apt_sign.
+	if Static(op, true, static("apt-key")) == nil {
+		t.Fatal("break-glass wildcard vended the gpg-key")
+	}
 	mimic, _ := r.Client("mimic")
+	if Static(mimic, false, static("apt-key")) != nil {
+		t.Fatal("named gpg-key grant refused")
+	}
+	if AptSign(mimic, false, "apt-key", nil) == nil {
+		t.Fatal("an empty suite list was allowed")
+	}
 	if AptSign(mimic, false, "apt-key", []string{"mimic"}) != nil {
 		t.Fatal("granted suite refused")
 	}

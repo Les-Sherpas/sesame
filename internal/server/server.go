@@ -350,15 +350,19 @@ func (s *Server) secret(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := authz.Static(c.client, c.stepUp, name); err != nil {
+	// Authorization comes first, so a refused caller learns nothing about which secrets exist.
+	st, known := c.snap.Registry.Static(name)
+	if !known {
+		st = &registry.StaticSecret{Name: name}
+	}
+	if err := authz.Static(c.client, c.stepUp, st); err != nil {
 		s.refuse(w, c.event, http.StatusForbidden, err.Error())
 		return
 	}
 	if !s.throttle(w, c) {
 		return
 	}
-	st, ok := c.snap.Registry.Static(name)
-	if !ok {
+	if !known {
 		s.refuse(w, c.event, http.StatusForbidden, fmt.Sprintf("static secret %q is not in the registry", name))
 		return
 	}

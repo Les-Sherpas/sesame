@@ -81,4 +81,9 @@ func TestSourceIdentityAndLongNames(t *testing.T) {
 	if got := aws.ToString(api.in.SourceIdentity); got != "flock.pr" {
 		t.Fatalf("source identity = %s", got)
 	}
+	// STS refuses a source identity under two characters.
+	v.Assume(context.Background(), material.AWSKey{}, role, "a", 0, "r")
+	if got := aws.ToString(api.in.SourceIdentity); got != "a_" {
+		t.Fatalf("source identity = %s", got)
+	}
 }

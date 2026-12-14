@@ -4,8 +4,9 @@
 // an ssh-agent (Secretive, or macOS's own for a FIDO key) holds; the CLI reaches it
 // through the agent protocol, so it needs no cgo.
 //
-// The broker checks the signature, the time and the nonce. For an sk-ecdsa (FIDO) key it
-// also checks the user-presence flag the authenticator signs. For an ecdsa-sha2-nistp256
+// The broker checks the signature, the time and the nonce. For an sk-ecdsa (FIDO) key,
+// x/crypto's Verify also refuses a signature whose authenticator flags lack user
+// presence (no step-up key may carry the no-touch-required option). For an ecdsa-sha2-nistp256
 // Secure Enclave key, Touch ID is the key's own access control: the broker cannot see it,
 // and the registry should pin such a key only when it was created to require it.
 package stepup

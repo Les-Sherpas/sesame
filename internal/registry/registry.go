@@ -216,9 +216,20 @@ func (c *Client) Grants(breakGlass bool) []Grant {
 
 // Warnings lists what the registry still accepts for compatibility but will refuse:
 // an operator without a break_glass entry holding a wildcard beyond read-only GitHub
-// access in its daily allow.
+// access in its daily allow, and a static grant naming a gpg-key, which vends the key the
+// apt signing oracle keeps.
 func (r *Registry) Warnings() []string {
 	var out []string
+	for _, c := range r.Clients {
+		for i, g := range c.Grants(true) {
+			if g.Static == nil {
+				continue
+			}
+			if s, ok := r.Static(g.Static.Name); ok && s.Kind == KindGPGKey {
+				out = append(out, fmt.Sprintf("client %q: grant %d: static %q vends a gpg-key; sign through apt_sign and drop this grant", c.Name, i, s.Name))
+			}
+		}
+	}
 	for _, c := range r.Clients {
 		if c.Kind != KindOperator || c.BreakGlass != nil {
 			continue
