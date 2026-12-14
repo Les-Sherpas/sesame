@@ -36,7 +36,7 @@ describe('grants', () => {
   it('searches name, login and grant targets case-insensitively', () => {
     const names = (q: string) => reg.clients.filter((c) => matchesSearch(c, q)).map((c) => c.name);
     expect(names('HOMEBREW')).toEqual(['oh-my-pi']);
-    expect(names('loup')).toHaveLength(5); // every client's owner is loup-peluso
+    expect(names('loup')).toHaveLength(6); // every client's owner is loup-peluso
     expect(names('apt-pub')).toEqual(['oh-my-pi']);
     expect(names('80389571')).toEqual(['deploy-bot']); // a workload's federation claims
   });

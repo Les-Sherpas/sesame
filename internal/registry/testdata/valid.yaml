@@ -18,6 +18,11 @@ clients:
     allow:
       - github: { repo: sherpas-api, permissions: { contents: write, statuses: write } }
       - static: { name: github-packages-read }
+  - name: sherpas-api:publish
+    kind: ci-repo
+    owner: loup-peluso
+    handle_events: [tag]
+    allow:
       - static: { name: github-packages-write }
   - name: sherpas-api:pr
     kind: ci-repo-pr

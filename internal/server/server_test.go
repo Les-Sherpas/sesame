@@ -102,6 +102,7 @@ func setup(t *testing.T) (*Server, *fakeGitHub, *fakeAWS, *bytes.Buffer) {
 		Handles: map[string]string{
 			material.HashHandle("bh_omp"): "oh-my-pi",
 			material.HashHandle("bh_pr"):  "sherpas-api:pr",
+			material.HashHandle("bh_pub"): "sherpas-api:publish",
 		},
 		Static:    map[string]string{"macos-signing-p12": "P12_SECRET", "github-packages-read": "PAT_SECRET"},
 		RotatedAt: map[string]time.Time{"macos-signing-p12": time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)},

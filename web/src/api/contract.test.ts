@@ -15,6 +15,7 @@ describe('broker contract', () => {
     expect(reg.clients.map((c) => c.kind)).toEqual([
       'ci-repo',
       'ci-repo',
+      'ci-repo',
       'ci-repo-pr',
       'operator',
       'workload',
