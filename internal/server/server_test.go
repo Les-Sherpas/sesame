@@ -97,11 +97,14 @@ func setup(t *testing.T) (*Server, *fakeGitHub, *fakeAWS, *bytes.Buffer) {
 		},
 		Static:    map[string]string{"macos-signing-p12": "P12_SECRET", "github-packages-read": "PAT_SECRET"},
 		RotatedAt: map[string]time.Time{"macos-signing-p12": time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)},
+		Digest:    "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
 	})
 	gh, aw := &fakeGitHub{}, &fakeAWS{}
 	var logs bytes.Buffer
 	s := &Server{
 		Store: store, GitHub: gh, AWS: aw, Owner: "Les-Sherpas",
+		Now:   func() time.Time { return time.Date(2027, 6, 15, 9, 30, 0, 0, time.UTC) },
+		UI:    http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ui")) }),
 		Audit: &audit.Logger{W: &logs, Now: time.Now},
 		WhoIs: fakeWhoIs{
 			woodpecker: {Node: &tailcfg.Node{Name: "woodpecker-r1.", Tags: []string{"tag:woodpecker"}}, UserProfile: &tailcfg.UserProfile{LoginName: "tagged-devices"}},

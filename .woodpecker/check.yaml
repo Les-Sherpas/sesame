@@ -1,4 +1,5 @@
-# Every push and pull request: vet, race tests, and the two cross-builds the release ships.
+# Every push and pull request: the web UI's checks and build, then vet, race tests and the two
+# cross-builds the release ships, with the built UI embedded in the broker.
 when:
   - event: [push, pull_request]
 
@@ -6,6 +7,15 @@ labels:
   platform: linux/amd64
 
 steps:
+  - name: web
+    image: node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
+    directory: web
+    commands:
+      - npm install -g pnpm@12.23.0
+      - pnpm install --frozen-lockfile
+      - pnpm run check
+      - pnpm build
+
   - name: test
     image: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
     commands:

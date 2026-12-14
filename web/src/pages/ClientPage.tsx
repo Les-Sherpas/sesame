@@ -1,0 +1,104 @@
+import { useSuspenseQuery } from '@tanstack/react-query';
+import { getRouteApi, Link } from '@tanstack/react-router';
+import { registryQuery } from '../api/queries';
+import {
+  Badge,
+  Card,
+  Empty,
+  GrantView,
+  KindBadge,
+  Loaded,
+  PageHeader,
+  Section,
+} from '../components/ui';
+
+const route = getRouteApi('/clients/$name');
+
+export function ClientPage() {
+  const { name } = route.useParams();
+  const { data: reg } = useSuspenseQuery(registryQuery);
+  const client = reg.clients.find((c) => c.name === name);
+
+  if (!client) {
+    return (
+      <Card>
+        <p className="text-sm">
+          No client named <span className="font-mono">{name}</span> in the registry.{' '}
+          <Link to="/clients" className="text-sky-700 hover:underline dark:text-sky-400">
+            Every client
+          </Link>
+        </p>
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <PageHeader title={client.name}>
+        <KindBadge kind={client.kind} />
+      </PageHeader>
+
+      <Section title="Identity">
+        <Card>
+          <dl className="grid grid-cols-[max-content_1fr] gap-x-8 gap-y-2 text-sm">
+            <dt className="text-zinc-500">owner</dt>
+            <dd>{client.owner ?? '—'}</dd>
+            {client.kind === 'operator' ? (
+              <>
+                <dt className="text-zinc-500">Headscale login</dt>
+                <dd className="font-mono">{client.headscale_login}</dd>
+                <dt className="text-zinc-500">pinned devices</dt>
+                <dd>
+                  {client.node_keys?.length ? (
+                    <ul className="space-y-1">
+                      {client.node_keys.map((k) => (
+                        <li key={k} className="font-mono text-xs break-all">
+                          {k}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <Badge tone="bad">none: the broker refuses this operator</Badge>
+                  )}
+                </dd>
+              </>
+            ) : (
+              <>
+                <dt className="text-zinc-500">handle</dt>
+                <dd>
+                  <Loaded loaded={client.handle_loaded} missing="none issued" />
+                </dd>
+                <dt className="text-zinc-500">Woodpecker secret</dt>
+                <dd className="font-mono">
+                  {client.kind === 'ci-repo-pr' ? 'sesame_client_pr' : 'sesame_client'}
+                </dd>
+                <dt className="text-zinc-500">events</dt>
+                <dd className="flex flex-wrap gap-1">
+                  {client.handle_events.map((e) => (
+                    <Badge key={e}>{e}</Badge>
+                  ))}
+                </dd>
+              </>
+            )}
+          </dl>
+        </Card>
+      </Section>
+
+      <Section title="May obtain">
+        {client.allow.length === 0 ? (
+          <Empty>Nothing: this client has no grant.</Empty>
+        ) : (
+          <Card>
+            <ul className="space-y-2 text-sm">
+              {client.allow.map((g, i) => (
+                <li key={i}>
+                  <GrantView grant={g} />
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
+      </Section>
+    </>
+  );
+}

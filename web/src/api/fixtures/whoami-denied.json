@@ -1,0 +1,7 @@
+{
+  "addr": "100.64.0.21:40000",
+  "node": "other.",
+  "tags": null,
+  "login": "denis",
+  "denied": "login \"denis\" is not a registered operator"
+}
