@@ -81,6 +81,9 @@ func TestUpstreamPlainAndTargetWithoutPort(t *testing.T) {
 	if _, err := upstream(nil, "sesame.nodes.sherpas.com", false, nil); err == nil || !strings.Contains(err.Error(), "--target") {
 		t.Fatalf("TLS target without a port: %v", err)
 	}
+	if _, err := upstream(nil, "sesame.nodes.sherpas.com:443", true, nil); err == nil || !strings.Contains(err.Error(), "--plain") {
+		t.Fatalf("plain to the TLS port: %v", err)
+	}
 	var dialled string
 	dial, err := upstream(func(_ context.Context, _, address string) (net.Conn, error) {
 		dialled = address

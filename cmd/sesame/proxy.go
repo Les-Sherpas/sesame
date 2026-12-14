@@ -30,7 +30,7 @@ func cmdProxy(ctx context.Context, args []string, stderr io.Writer) error {
 	ephemeral := f.Bool("ephemeral", false, "register an ephemeral node")
 	listen := f.String("listen", "127.0.0.1:1055", "local address CI steps use as SESAME_URL")
 	target := f.String("target", "sesame.nodes.sherpas.com:443", "the broker on the tailnet")
-	plain := f.Bool("plain", false, "speak plain TCP to --target (the broker's port 80) instead of TLS")
+	plain := f.Bool("plain", false, "speak plain TCP to --target instead of TLS; set --target to the broker's port 80 too (--target sesame:80 --plain)")
 	control := f.String("control-url", "https://headscale.sherpas.com", "Headscale")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -87,12 +87,16 @@ func cmdProxy(ctx context.Context, args []string, stderr io.Writer) error {
 // upstream dials target through dial, then, unless plain, completes a TLS handshake
 // verifying the certificate for target's host against roots (nil: the system's).
 func upstream(dial func(ctx context.Context, network, address string) (net.Conn, error), target string, plain bool, roots *x509.CertPool) (func(context.Context) (net.Conn, error), error) {
-	if plain {
-		return func(ctx context.Context) (net.Conn, error) { return dial(ctx, "tcp", target) }, nil
-	}
-	host, _, err := net.SplitHostPort(target)
+	host, port, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, fmt.Errorf("--target: %w", err)
+	}
+	if plain {
+		// The broker's :443 speaks only TLS: plain bytes there fail every request.
+		if port == "443" {
+			return nil, errors.New("--plain needs --target on the broker's plain port, e.g. --target sesame:80")
+		}
+		return func(ctx context.Context) (net.Conn, error) { return dial(ctx, "tcp", target) }, nil
 	}
 	cfg := &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12}
 	return func(ctx context.Context) (net.Conn, error) {
