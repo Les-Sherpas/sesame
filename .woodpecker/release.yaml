@@ -28,9 +28,11 @@ steps:
       - mkdir -p .sesame dist
       - cp /usr/local/bin/sesame .sesame/sesame
 
-  # --tar-path is the workspace written out: Woodpecker substitutes ${CI_COMMIT_*} in plugin
-  # settings but not ${CI_WORKSPACE}, which came out empty (/dist/…, "no such file or
+  # --tar-path is the workspace written out: Woodpecker substitutes the CI_COMMIT_* variables in
+  # plugin settings but not CI_WORKSPACE, which came out empty (/dist/…, "no such file or
   # directory", v0.1.3). The workspace is Woodpecker's default for this repository.
+  # Never write a dollar-brace in a comment here: Woodpecker substitutes the whole file at
+  # compile time, comments included, and one it cannot parse fails every pipeline (v0.1.4).
   - name: broker image
     image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
     settings:
