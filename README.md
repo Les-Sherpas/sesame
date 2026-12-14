@@ -8,9 +8,12 @@ Registry: `machine-credentials.yaml` in `sherpas-infrastructure`. Deployment: `a
   GitHub App tokens, STS credentials of the `/sesame/` roles, and custodied static secrets.
 - `cmd/sesame`: `sesame mint | aws | get | whoami | ls | registry check`, operator `sesame admin`, and `sesame proxy` on CI nodes.
 
+An operator is admitted only from a device whose WireGuard node key its registry entry lists in
+`node_keys` (`nodekey:<64 hex>`); an operator with no `node_keys` is refused (`operator node not pinned`).
+
 ```bash
 go test -race ./...
-sesame whoami                                     # on a laptop in group:humans
+sesame whoami                                     # on a laptop in group:humans: prints the node key to pin in node_keys
 sesame mint homebrew-tap --perm contents=write    # prints a 1 h token
 ```
 

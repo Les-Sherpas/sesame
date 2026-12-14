@@ -23,6 +23,7 @@ const adminUsage = `usage:
   sesame admin handle revoke <client>    [--registry path]   WOODPECKER_TOKEN required
   sesame admin material set <slot>       [--registry path]   value on stdin; slot = static/<name> | app/pem | aws/key | headscale/broker | headscale/woodpecker-hosts | headscale/woodpecker-vms
   sesame admin reload
+Every write is encrypted under --kms-key-id (default $SESAME_KMS_KEY_ID, else alias/sherpas-sesame).
 AWS access comes from the operator's default AWS configuration (AdminAccessRole), region eu-west-3.`
 
 func cmdAdmin(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout io.Writer) error {
@@ -33,6 +34,11 @@ func cmdAdmin(ctx context.Context, args []string, getenv func(string) string, st
 	fs := flag.NewFlagSet("admin", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	regPath := fs.String("registry", "machine-credentials.yaml", "registry file")
+	kmsKeyID := admin.DefaultKMSKeyID
+	if v := getenv("SESAME_KMS_KEY_ID"); v != "" {
+		kmsKeyID = v
+	}
+	fs.StringVar(&kmsKeyID, "kms-key-id", kmsKeyID, "KMS key of every SSM write")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -41,7 +47,7 @@ func cmdAdmin(ctx context.Context, args []string, getenv func(string) string, st
 		if err != nil {
 			return nil, err
 		}
-		a := &admin.Admin{SSM: ssm.NewFromConfig(cfg), Rand: rand.Reader, Out: stdout}
+		a := &admin.Admin{SSM: ssm.NewFromConfig(cfg), Rand: rand.Reader, Out: stdout, KMSKeyID: kmsKeyID}
 		if withRegistry {
 			if a.Registry, err = registry.Load(*regPath); err != nil {
 				return nil, err

@@ -153,7 +153,7 @@ func TestKubernetesMountLayout(t *testing.T) {
 	}
 }
 
-func TestWatchReloadsAndKeepsLastGood(t *testing.T) {
+func TestWatchReloadsAndRefusesEveryHandleOnABadHandlesFile(t *testing.T) {
 	policy, runtime := dirs(t)
 	first, err := Load(policy, runtime)
 	if err != nil {
@@ -189,8 +189,26 @@ func TestWatchReloadsAndKeepsLastGood(t *testing.T) {
 	if e := <-events; e != "error" {
 		t.Fatalf("got %s, want error", e)
 	}
-	if store.Get().Handles[HashHandle("bh_omp")] != "oh-my-pi" {
-		t.Fatal("a failed reload must keep the last good snapshot")
+	// Keeping the previous handles would keep a revoked one alive: refuse them all.
+	if h := store.Get().Handles; len(h) != 0 {
+		t.Fatalf("handles = %v, want none after handles.json failed to load", h)
+	}
+	if store.Get().Registry == nil {
+		t.Fatal("the registry must stay in service")
+	}
+}
+
+func TestReloadWithoutPreviousSnapshot(t *testing.T) {
+	policy, runtime := dirs(t)
+	write(t, runtime, "app.pem", "not a PEM block\n")
+	write(t, runtime, "handles.json", `{"`+HashHandle("bh_omp")+`":"oh-my-pi"}`)
+	s, err := Reload(nil, policy, runtime)
+	if err == nil || s == nil || s.AppKey != nil || s.Handles[HashHandle("bh_omp")] != "oh-my-pi" {
+		t.Fatalf("Reload(nil) = %+v, %v: want the handles, no App key and the error", s, err)
+	}
+	write(t, policy, RegistryFile, "clients: [ { name: x, kind: robot } ]\n")
+	if s, err := Reload(nil, policy, runtime); s != nil || err == nil {
+		t.Fatal("with no registry to serve, Reload must return no snapshot")
 	}
 }
 
@@ -198,5 +216,75 @@ func TestHashHandle(t *testing.T) {
 	h := HashHandle("bh_x")
 	if len(h) != 64 || strings.ToLower(h) != h {
 		t.Fatalf("HashHandle = %q", h)
+	}
+}
+
+// firstReport starts a watcher on a store holding good and returns what its first
+// reload reported. The files are broken before the watcher starts, so its first tick
+// sees the whole change at once, as one Secret update does.
+func firstReport(t *testing.T, policy, runtime string, good *Snapshot) (*Store, error) {
+	t.Helper()
+	var store Store
+	store.Set(good)
+	errs := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go Watch(ctx, policy, runtime, 10*time.Millisecond, &store, func(_ *Snapshot, err error) {
+		select {
+		case errs <- err:
+		default:
+		}
+	})
+	select {
+	case err := <-errs:
+		cancel()
+		return &store, err
+	case <-time.After(5 * time.Second):
+		t.Fatal("no reload reported")
+		return nil, nil
+	}
+}
+
+// CODE-1: revoking a handle must take effect within one reload even when the same
+// update carries another file that fails to load. Each item keeps its own last good
+// value; the handles never do.
+func TestRevocationAppliesDespiteUnrelatedLoadError(t *testing.T) {
+	for name, brk := range map[string]func(t *testing.T, policy, runtime string){
+		"static-meta.json": func(t *testing.T, _, runtime string) { write(t, runtime, "static-meta.json", `{"x":"not-a-time"}`) },
+		"app.pem":          func(t *testing.T, _, runtime string) { write(t, runtime, "app.pem", "not a PEM block\n") },
+		"aws.json":         func(t *testing.T, _, runtime string) { write(t, runtime, "aws.json", `{"access_key_id":"AKIAX"}`) },
+		"registry": func(t *testing.T, policy, _ string) {
+			write(t, policy, RegistryFile, "clients: [ { name: x, kind: robot } ]\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy, runtime := dirs(t)
+			leaked := HashHandle("bh_leaked")
+			write(t, runtime, "app.pem", pemKey(t))
+			write(t, runtime, "aws.json", `{"access_key_id":"AKIAX","secret_access_key":"s"}`)
+			write(t, runtime, "static-meta.json", `{"macos-signing-p12":"2026-12-12T10:00:00Z"}`)
+			write(t, runtime, "handles.json", `{"`+leaked+`":"oh-my-pi","`+HashHandle("bh_pr")+`":"sherpas-api:pr"}`)
+			good, err := Load(policy, runtime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The operator revokes oh-my-pi; the same update breaks another file.
+			write(t, runtime, "handles.json", `{"`+HashHandle("bh_pr")+`":"sherpas-api:pr"}`)
+			brk(t, policy, runtime)
+			store, err := firstReport(t, policy, runtime, good)
+			if err == nil {
+				t.Fatal("the broken file must be reported")
+			}
+			got := store.Get()
+			if client, ok := got.Handles[leaked]; ok {
+				t.Fatalf("revoked handle still resolves to %q after a failed reload (%v)", client, err)
+			}
+			if got.Handles[HashHandle("bh_pr")] != "sherpas-api:pr" {
+				t.Fatalf("handles = %v, want the new handles.json", got.Handles)
+			}
+			if got.Registry == nil || got.AppKey == nil || got.AWSKey == nil || got.RotatedAt["macos-signing-p12"].IsZero() {
+				t.Fatalf("an item that failed to load must keep its last good value: %+v", got)
+			}
+		})
 	}
 }

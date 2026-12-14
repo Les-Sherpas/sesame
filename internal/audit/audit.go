@@ -11,18 +11,22 @@ import (
 
 // Event values: grant, deny, error, whoami, reload, reload_failed, rotate_by_breach, heartbeat.
 type Event struct {
-	Time   time.Time         `json:"ts"`
-	Event  string            `json:"event"`
-	Peer   string            `json:"peer,omitempty"`
-	Node   string            `json:"node,omitempty"`
-	Tags   []string          `json:"tags,omitempty"`
-	Login  string            `json:"login,omitempty"`
-	Client string            `json:"client,omitempty"`
-	Engine string            `json:"engine,omitempty"`
-	Target string            `json:"target,omitempty"`
-	Scope  map[string]string `json:"scope,omitempty"`
-	Status int               `json:"status,omitempty"`
-	Reason string            `json:"reason,omitempty"`
+	Time    time.Time         `json:"ts"`
+	Event   string            `json:"event"`
+	Peer    string            `json:"peer,omitempty"`
+	Node    string            `json:"node,omitempty"`
+	NodeKey string            `json:"node_key,omitempty"`
+	Tags    []string          `json:"tags,omitempty"`
+	Login   string            `json:"login,omitempty"`
+	Client  string            `json:"client,omitempty"`
+	Engine  string            `json:"engine,omitempty"`
+	Target  string            `json:"target,omitempty"`
+	Scope   map[string]string `json:"scope,omitempty"`
+	Status  int               `json:"status,omitempty"`
+	Reason  string            `json:"reason,omitempty"`
+	// Digest and Handles describe the snapshot a reload put in service.
+	Digest  string `json:"digest,omitempty"`
+	Handles *int   `json:"handles,omitempty"`
 }
 
 type Logger struct {
