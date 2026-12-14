@@ -125,8 +125,21 @@ export function ClientLink({ name }: { name: string }) {
   );
 }
 
-/** One allow entry, linking to the secret or role it reaches. */
+/** One allow entry, linking to the secret or role it reaches; break_glass entries are marked. */
 export function GrantView({ grant }: { grant: Grant }) {
+  return (
+    <span>
+      {grant.break_glass ? (
+        <>
+          <Badge tone="warn">break-glass</Badge>{' '}
+        </>
+      ) : null}
+      <GrantTarget grant={grant} />
+    </span>
+  );
+}
+
+function GrantTarget({ grant }: { grant: Grant }) {
   switch (grant.type) {
     case 'github':
       return (
@@ -156,6 +169,18 @@ export function GrantView({ grant }: { grant: Grant }) {
           <Link to="/secrets" hash={grant.name} className={`font-mono text-xs ${linkClass}`}>
             {grant.name === WILDCARD ? 'every secret' : grant.name}
           </Link>
+        </span>
+      );
+    case 'apt_sign':
+      return (
+        <span>
+          <Badge>apt sign</Badge>{' '}
+          <Link to="/secrets" hash={grant.name} className={`font-mono text-xs ${linkClass}`}>
+            {grant.name === WILDCARD ? 'every key' : grant.name}
+          </Link>{' '}
+          <span className="text-zinc-500 dark:text-zinc-400">
+            {grant.suites.includes(WILDCARD) ? 'every suite' : grant.suites.join(', ')}
+          </span>
         </span>
       );
   }

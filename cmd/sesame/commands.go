@@ -7,14 +7,19 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/Les-Sherpas/sesame/internal/aptsign"
 	"github.com/Les-Sherpas/sesame/internal/client"
 	"github.com/Les-Sherpas/sesame/internal/registry"
+	"github.com/Les-Sherpas/sesame/internal/stepup"
 )
 
 const owner = "Les-Sherpas"
@@ -42,6 +47,24 @@ func flags(name string) *flag.FlagSet {
 	return fs
 }
 
+// breakGlass adds --break-glass to a credential command: the request is signed with the
+// operator's step-up key, held by the ssh-agent at SESAME_STEP_UP_AGENT (else
+// SSH_AUTH_SOCK); SESAME_STEP_UP_KEY (SHA256:…) picks the key when it holds several.
+func breakGlass(fs *flag.FlagSet) *bool {
+	return fs.Bool("break-glass", false, "sign the request with the step-up key for the operator's break_glass grants")
+}
+
+func stepUp(c *client.Client, on bool, getenv func(string) string) {
+	if !on {
+		return
+	}
+	sock := getenv("SESAME_STEP_UP_AGENT")
+	if sock == "" {
+		sock = getenv("SSH_AUTH_SOCK")
+	}
+	c.StepUp = stepup.AgentSigner{Socket: sock, Fingerprint: getenv("SESAME_STEP_UP_KEY")}
+}
+
 // positional takes the leading word of args (flags follow it, Go's flag stops at it).
 func positional(args []string, what string) (string, []string, error) {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
@@ -50,7 +73,7 @@ func positional(args []string, what string) (string, []string, error) {
 	return args[0], args[1:], nil
 }
 
-func cmdMint(ctx context.Context, c *client.Client, args []string, stdout io.Writer) error {
+func cmdMint(ctx context.Context, c *client.Client, args []string, getenv func(string) string, stdout io.Writer) error {
 	repo, rest, err := positional(args, "<repo>")
 	if err != nil {
 		return err
@@ -64,9 +87,11 @@ func cmdMint(ctx context.Context, c *client.Client, args []string, stdout io.Wri
 	perms := permFlag{}
 	fs := flags("mint")
 	fs.Var(perms, "perm", "name=read|write, repeatable")
+	bg := breakGlass(fs)
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
+	stepUp(c, *bg, getenv)
 	if len(perms) == 0 {
 		perms["contents"] = "read"
 	}
@@ -78,7 +103,7 @@ func cmdMint(ctx context.Context, c *client.Client, args []string, stdout io.Wri
 	return nil
 }
 
-func cmdAWS(ctx context.Context, c *client.Client, args []string, stdout io.Writer) error {
+func cmdAWS(ctx context.Context, c *client.Client, args []string, getenv func(string) string, stdout io.Writer) error {
 	role, rest, err := positional(args, "<role>")
 	if err != nil {
 		return err
@@ -86,9 +111,14 @@ func cmdAWS(ctx context.Context, c *client.Client, args []string, stdout io.Writ
 	fs := flags("aws")
 	export := fs.Bool("export", false, "print shell export lines")
 	duration := fs.Int("duration", 0, "seconds, 900..the role's maximum; 0 = maximum")
+	bg := breakGlass(fs)
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
+	if *duration < 0 || *duration > math.MaxInt32 {
+		return fmt.Errorf("--duration %d: want 0 (the role's maximum) or 900..the role's maximum", *duration)
+	}
+	stepUp(c, *bg, getenv)
 	creds, err := c.AWSCreds(ctx, role, int32(*duration))
 	if err != nil {
 		return err
@@ -115,17 +145,112 @@ func cmdAWS(ctx context.Context, c *client.Client, args []string, stdout io.Writ
 	})
 }
 
-func cmdGet(ctx context.Context, c *client.Client, args []string, stdout io.Writer) error {
-	name, _, err := positional(args, "<static-name>")
+func cmdGet(ctx context.Context, c *client.Client, args []string, getenv func(string) string, stdout io.Writer) error {
+	name, rest, err := positional(args, "<static-name>")
 	if err != nil {
 		return err
 	}
+	fs := flags("get")
+	bg := breakGlass(fs)
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	stepUp(c, *bg, getenv)
 	s, err := c.Secret(ctx, name)
 	if err != nil {
 		return err
 	}
 	_, err = io.WriteString(stdout, s.Value)
 	return err
+}
+
+// cmdAptSign has the broker sign an apt Release file and writes InRelease and
+// Release.gpg next to each other, both or neither.
+func cmdAptSign(ctx context.Context, c *client.Client, args []string, getenv func(string) string, stdout io.Writer) error {
+	key, rest, err := positional(args, "<key>")
+	if err != nil {
+		return err
+	}
+	fs := flags("apt-sign")
+	release := fs.String("release", "", "the Release file to sign")
+	inRelease := fs.String("inrelease", "", "where to write the clearsigned InRelease")
+	releaseGPG := fs.String("release-gpg", "", "where to write the detached Release.gpg")
+	bg := breakGlass(fs)
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if *release == "" || *inRelease == "" || *releaseGPG == "" || fs.NArg() != 0 {
+		return errors.New("usage: sesame apt-sign <key> --release <path> --inrelease <out> --release-gpg <out>")
+	}
+	f, err := os.Open(*release)
+	if err != nil {
+		return err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, aptsign.MaxRelease+1))
+	f.Close()
+	if err != nil {
+		return err
+	}
+	if len(b) > aptsign.MaxRelease {
+		return fmt.Errorf("%s: over %d bytes", *release, aptsign.MaxRelease)
+	}
+	stepUp(c, *bg, getenv)
+	sig, err := c.AptSign(ctx, key, b)
+	if err != nil {
+		return err
+	}
+	if err := writeBoth(*inRelease, []byte(sig.InRelease), *releaseGPG, []byte(sig.ReleaseGPG)); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "signed suite %s with %s\n", sig.Suite, sig.Fingerprint)
+	return nil
+}
+
+// writeBoth writes two files through temporary names and renames them into place, and
+// removes the first again when the second cannot be placed.
+func writeBoth(path1 string, b1 []byte, path2 string, b2 []byte) error {
+	tmp1, err := writeTemp(path1, b1)
+	if err != nil {
+		return err
+	}
+	tmp2, err := writeTemp(path2, b2)
+	if err != nil {
+		os.Remove(tmp1)
+		return err
+	}
+	if err := os.Rename(tmp1, path1); err != nil {
+		os.Remove(tmp1)
+		os.Remove(tmp2)
+		return err
+	}
+	if err := os.Rename(tmp2, path2); err != nil {
+		os.Remove(path1)
+		os.Remove(tmp2)
+		return err
+	}
+	return nil
+}
+
+func writeTemp(path string, b []byte) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", err
+	}
+	if err := f.Chmod(0o644); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 func cmdWhoami(ctx context.Context, c *client.Client, stdout io.Writer) error {
@@ -150,6 +275,9 @@ func cmdRegistry(args []string, stdout io.Writer) error {
 	r, err := registry.Load(args[1])
 	if err != nil {
 		return err
+	}
+	for _, w := range r.Warnings() {
+		fmt.Fprintln(stdout, "warning:", w)
 	}
 	fmt.Fprintf(stdout, "ok: %d clients, %d static secrets, %d aws roles, %d registered\n",
 		len(r.Clients), len(r.StaticSecrets), len(r.AWSRoles), len(r.Registered))
@@ -205,6 +333,8 @@ func grants(c registry.Client) string {
 			out = append(out, "aws:"+g.AWS.Role)
 		case g.Static != nil:
 			out = append(out, "static:"+g.Static.Name)
+		case g.AptSign != nil:
+			out = append(out, "apt_sign:"+g.AptSign.Key+"("+strings.Join(g.AptSign.Suites, ",")+")")
 		}
 	}
 	return strings.Join(out, " ")

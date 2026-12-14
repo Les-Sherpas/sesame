@@ -21,6 +21,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
+
+	"github.com/Les-Sherpas/sesame/internal/aptsign"
 	"github.com/Les-Sherpas/sesame/internal/registry"
 )
 
@@ -45,6 +48,13 @@ type Snapshot struct {
 	// RegistrySHA256 is the lowercase hex SHA-256 of the machine-credentials.yaml bytes
 	// in service: `sha256sum machine-credentials.yaml` on the reviewed commit matches it.
 	RegistrySHA256 string
+	// RegistrySignedAt and HandlesSignedAt are the signing times of the registry and the
+	// handles in service, zero when Options.SigningKey is nil.
+	RegistrySignedAt time.Time
+	HandlesSignedAt  time.Time
+	// AptKeys holds the parsed OpenPGP key of every gpg-key static secret an apt_sign
+	// grant names, by static name: the apt signing oracle signs with them.
+	AptKeys map[string]*openpgp.Entity
 }
 
 func HashHandle(handle string) string {
@@ -54,8 +64,8 @@ func HashHandle(handle string) string {
 
 // Load reads the mounted files into a snapshot and fails on any file that does not
 // load: the broker refuses to start on material it cannot trust.
-func Load(policyDir, runtimeDir string) (*Snapshot, error) {
-	s, err := Reload(nil, policyDir, runtimeDir)
+func (o Options) Load(policyDir, runtimeDir string) (*Snapshot, error) {
+	s, err := o.Reload(nil, policyDir, runtimeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -68,10 +78,25 @@ func Load(policyDir, runtimeDir string) (*Snapshot, error) {
 // that does not load (or a runtime directory that cannot be read) leaves no handle
 // at all. Any other item that fails keeps its value from prev. The error joins every
 // failure; the snapshot is nil only when prev is nil and the registry did not load.
-func Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot, error) {
+//
+// With o.SigningKey set, the registry and handles.json load only with a valid signature
+// (signature.go): an unsigned registry is a registry that did not load, and unsigned
+// handles are no handles.
+func (o Options) Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot, error) {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
 	var errs []error
-	s := &Snapshot{Handles: map[string]string{}, Static: map[string]string{}, RotatedAt: map[string]time.Time{}}
+	s := &Snapshot{Handles: map[string]string{}, Static: map[string]string{}, RotatedAt: map[string]time.Time{}, AptKeys: map[string]*openpgp.Entity{}}
+	var prevRegistryAt, prevHandlesAt time.Time
+	if prev != nil {
+		prevRegistryAt, prevHandlesAt = prev.RegistrySignedAt, prev.HandlesSignedAt
+	}
+	s.HandlesSignedAt = prevHandlesAt
 	policy, err := readDir(policyDir)
+	if err == nil && o.SigningKey != nil {
+		s.RegistrySignedAt, err = o.verify(RegistryFile, policy[RegistryFile], policy[RegistryFile+SignatureSuffix], prevRegistryAt)
+	}
 	if err == nil {
 		s.Registry, err = registry.Parse(policy[RegistryFile])
 	}
@@ -80,7 +105,7 @@ func Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot, error) {
 			return nil, err
 		}
 		errs = append(errs, err)
-		s.Registry, s.RegistrySHA256 = prev.Registry, prev.RegistrySHA256
+		s.Registry, s.RegistrySHA256, s.RegistrySignedAt = prev.Registry, prev.RegistrySHA256, prev.RegistrySignedAt
 	} else {
 		sum := sha256.Sum256(policy[RegistryFile])
 		s.RegistrySHA256 = hex.EncodeToString(sum[:])
@@ -89,7 +114,7 @@ func Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot, error) {
 	s.Digest = digest(policy, runtime)
 	if err != nil {
 		if prev != nil {
-			s.AppKey, s.AWSKey, s.Static, s.RotatedAt = prev.AppKey, prev.AWSKey, prev.Static, prev.RotatedAt
+			s.AppKey, s.AWSKey, s.Static, s.RotatedAt, s.AptKeys = prev.AppKey, prev.AWSKey, prev.Static, prev.RotatedAt, prev.AptKeys
 		}
 		return s, errors.Join(append(errs, err)...)
 	}
@@ -109,10 +134,17 @@ func Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot, error) {
 			keep("aws.json", err, func(p *Snapshot) { s.AWSKey = p.AWSKey })
 		}
 	}
-	if b, ok := runtime["handles.json"]; ok {
-		if s.Handles, err = parseHandles(b, s.Registry); err != nil {
+	if b, ok := runtime[HandlesFile]; ok {
+		err = nil
+		if o.SigningKey != nil {
+			s.HandlesSignedAt, err = o.verify(HandlesFile, b, runtime[HandlesFile+SignatureSuffix], prevHandlesAt)
+		}
+		if err == nil {
+			s.Handles, err = parseHandles(b, s.Registry)
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("handles.json (every handle refused until it loads): %w", err))
-			s.Handles = map[string]string{}
+			s.Handles, s.HandlesSignedAt = map[string]string{}, prevHandlesAt
 		}
 	}
 	if b, ok := runtime["static-meta.json"]; ok {
@@ -126,7 +158,44 @@ func Reload(prev *Snapshot, policyDir, runtimeDir string) (*Snapshot, error) {
 			s.Static[st.Name] = string(b)
 		}
 	}
+	for name := range aptKeyNames(s.Registry) {
+		v, ok := s.Static[name]
+		if !ok {
+			continue
+		}
+		if s.AptKeys[name], err = aptsign.ParseKey(v); err != nil {
+			delete(s.AptKeys, name)
+			keep("static."+name, err, func(p *Snapshot) {
+				if k, ok := p.AptKeys[name]; ok {
+					s.AptKeys[name] = k
+				}
+			})
+		}
+	}
 	return s, errors.Join(errs...)
+}
+
+// aptKeyNames lists the gpg-key static secrets some apt_sign grant names: only those
+// are parsed, so a key no grant uses never fails a reload.
+func aptKeyNames(r *registry.Registry) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range r.Clients {
+		for _, g := range c.Grants(true) {
+			if g.AptSign == nil {
+				continue
+			}
+			if g.AptSign.Key != registry.Wildcard {
+				out[g.AptSign.Key] = true
+				continue
+			}
+			for _, st := range r.StaticSecrets {
+				if st.Kind == registry.KindGPGKey {
+					out[st.Name] = true
+				}
+			}
+		}
+	}
+	return out
 }
 
 func parseAWSKey(b []byte) (*AWSKey, error) {
@@ -254,7 +323,7 @@ func (s *Store) Set(v *Snapshot) { s.p.Store(v) }
 // puts in service. A reload with a failing item still puts its snapshot in service,
 // so a revocation is never held back, and is reported with its error on every tick
 // until the files are fixed; a clean reload with an unchanged digest reports nothing.
-func Watch(ctx context.Context, policyDir, runtimeDir string, every time.Duration, s *Store, report func(*Snapshot, error)) {
+func (o Options) Watch(ctx context.Context, policyDir, runtimeDir string, every time.Duration, s *Store, report func(*Snapshot, error)) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -264,7 +333,7 @@ func Watch(ctx context.Context, policyDir, runtimeDir string, every time.Duratio
 		case <-t.C:
 		}
 		cur := s.Get()
-		next, err := Reload(cur, policyDir, runtimeDir)
+		next, err := o.Reload(cur, policyDir, runtimeDir)
 		if next == nil {
 			report(nil, err)
 			continue

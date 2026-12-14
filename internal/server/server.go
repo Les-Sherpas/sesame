@@ -2,13 +2,21 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"sync"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/Les-Sherpas/sesame/internal/audit"
 	"github.com/Les-Sherpas/sesame/internal/authz"
@@ -17,6 +25,18 @@ import (
 	"github.com/Les-Sherpas/sesame/internal/identity"
 	"github.com/Les-Sherpas/sesame/internal/material"
 	"github.com/Les-Sherpas/sesame/internal/registry"
+	"github.com/Les-Sherpas/sesame/internal/stepup"
+)
+
+// RequestIDHeader carries the request's ID on every response; the audit line of the
+// request has it as request_id, and a refusal of an upstream error names it.
+const RequestIDHeader = "Sesame-Request-Id"
+
+// Body limits: an API request is a few hundred bytes; an apt Release file is at most
+// aptsign.MaxRelease, base64-encoded in JSON.
+const (
+	maxBody     = 4096
+	maxSignBody = 3 << 20
 )
 
 type GitHubMinter interface {
@@ -24,7 +44,7 @@ type GitHubMinter interface {
 }
 
 type AWSVendor interface {
-	Assume(ctx context.Context, key material.AWSKey, role registry.AWSRole, client string, seconds int32) (*awssts.Creds, error)
+	Assume(ctx context.Context, key material.AWSKey, role registry.AWSRole, client string, seconds int32, requestID string) (*awssts.Creds, error)
 }
 
 type Server struct {
@@ -37,6 +57,51 @@ type Server struct {
 	Now    func() time.Time
 	// UI serves the read-only web interface under /ui/ (internal/ui).
 	UI http.Handler
+	// StepUp checks the step-up of a break-glass request (internal/stepup).
+	StepUp *stepup.Verifier
+	// Limits caps each client's credential requests (CODE-6).
+	Limits *RateLimits
+}
+
+// RateLimits is a token bucket per client: Burst requests at once, then one every Every.
+// A client over it gets 429 until the bucket refills.
+type RateLimits struct {
+	Every time.Duration
+	Burst int
+
+	mu sync.Mutex
+	m  map[string]*rate.Limiter
+}
+
+// DefaultRateLimits: 30 credentials a minute per client, 20 at once. A release pipeline
+// asks for a handful; a loop draining the App's GitHub quota is cut short.
+func DefaultRateLimits() *RateLimits { return &RateLimits{Every: 2 * time.Second, Burst: 20} }
+
+func (l *RateLimits) Allow(client string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lim, ok := l.m[client]
+	if !ok {
+		if l.m == nil {
+			l.m = map[string]*rate.Limiter{}
+		}
+		lim = rate.NewLimiter(rate.Every(l.Every), l.Burst)
+		l.m[client] = lim
+	}
+	return lim.AllowN(now, 1)
+}
+
+type requestIDKey struct{}
+
+func newRequestID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func requestID(r *http.Request) string {
+	id, _ := r.Context().Value(requestIDKey{}).(string)
+	return id
 }
 
 // Handler serves the API routes and the web UI. The wrapper sets Cache-Control:
@@ -52,15 +117,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/registry", s.registryView)
 	mux.Handle("GET /ui/", s.UI)
 	mux.Handle("GET /{$}", http.RedirectHandler("/ui/", http.StatusFound))
+	mux.HandleFunc("POST /v1/apt/sign", s.aptSign)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := newRequestID()
+		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(RequestIDHeader, id)
 		if _, pattern := mux.Handler(r); pattern != "" {
 			mux.ServeHTTP(w, r)
 			return
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		mux.ServeHTTP(rec, r)
-		s.Audit.Log(audit.Event{Event: "deny", Peer: r.RemoteAddr, Engine: "route", Target: r.Method + " " + r.URL.Path, Status: rec.status, Reason: http.StatusText(rec.status)})
+		s.Audit.Log(audit.Event{Event: "deny", Request: id, Peer: r.RemoteAddr, Engine: "route", Target: r.Method + " " + r.URL.Path, Status: rec.status, Reason: http.StatusText(rec.status)})
 	})
 }
 
@@ -75,22 +144,28 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
-// call is one authenticated request: the snapshot it is judged against, the caller and
-// the audit event being built for it.
+// call is one authenticated request: the snapshot it is judged against, the caller, its
+// body, whether a step-up verified, and the audit event being built for it.
 type call struct {
 	snap   *material.Snapshot
 	client *registry.Client
+	body   []byte
+	stepUp bool
 	event  audit.Event
 }
 
-func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, engine, target string) (*call, bool) {
+// authenticate names the caller, reads the body (at most limit bytes) and checks a
+// step-up if the request carries one. A step-up that does not verify is refused, never
+// treated as a request without one.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, engine, target string, limit int64) (*call, bool) {
 	snap := s.Store.Get()
+	id := requestID(r)
 	peer, err := identity.Lookup(r.Context(), s.WhoIs, r.RemoteAddr)
 	if err != nil {
-		s.refuse(w, audit.Event{Peer: r.RemoteAddr, Engine: engine, Target: target}, http.StatusForbidden, "peer identity unavailable")
+		s.refuse(w, audit.Event{Request: id, Peer: r.RemoteAddr, Engine: engine, Target: target}, http.StatusForbidden, "peer identity unavailable")
 		return nil, false
 	}
-	ev := audit.Event{Peer: peer.Addr, Node: peer.Node, NodeKey: peer.NodeKey, Tags: peer.Tags, Login: peer.Login, Engine: engine, Target: target}
+	ev := audit.Event{Request: id, Peer: peer.Addr, Node: peer.Node, NodeKey: peer.NodeKey, Tags: peer.Tags, Login: peer.Login, Engine: engine, Target: target}
 	client, err := identity.Resolve(peer, r.Header.Get("Authorization"), snap)
 	if err != nil {
 		var d *identity.Denied
@@ -101,7 +176,42 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, engine, ta
 		return nil, false
 	}
 	ev.Client = client.Name
-	return &call{snap: snap, client: client, event: ev}, true
+	c := &call{snap: snap, client: client, event: ev}
+	if c.body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit)); err != nil {
+		s.refuse(w, c.event, http.StatusBadRequest, fmt.Sprintf("bad request: the body is unreadable or over %d bytes", limit))
+		return nil, false
+	}
+	if stepup.Present(r.Header) {
+		if client.Kind != registry.KindOperator || client.BreakGlass == nil {
+			s.refuse(w, c.event, http.StatusForbidden, "a step-up is for an operator with a break_glass entry")
+			return nil, false
+		}
+		fp, err := s.StepUp.Verify(r, c.body, client.BreakGlass.StepUpKeys)
+		if err != nil {
+			s.refuse(w, c.event, http.StatusForbidden, err.Error())
+			return nil, false
+		}
+		c.stepUp, c.event.StepUp = true, fp
+	}
+	return c, true
+}
+
+// throttle refuses a credential request over the client's rate limit.
+func (s *Server) throttle(w http.ResponseWriter, c *call) bool {
+	if s.Limits == nil || s.Limits.Allow(c.client.Name, s.Now()) {
+		return true
+	}
+	s.refuse(w, c.event, http.StatusTooManyRequests, fmt.Sprintf("rate limit: client %s asked for more than %d credentials at once or one every %s", c.client.Name, s.Limits.Burst, s.Limits.Every))
+	return false
+}
+
+// upstreamError refuses with a generic message, naming the request so the operator finds
+// the detail, which goes to the audit line only: GitHub's and STS's errors name the
+// installation, the IAM user and the account (CODE-10).
+func (s *Server) upstreamError(w http.ResponseWriter, c *call, upstream string, err error) {
+	c.event.Event, c.event.Status, c.event.Reason = "error", http.StatusBadGateway, err.Error()
+	s.Audit.Log(c.event)
+	writeJSON(w, http.StatusBadGateway, map[string]string{"error": fmt.Sprintf("%s refused the request: see the broker's audit log, request_id %s", upstream, c.event.Request)})
 }
 
 func (s *Server) refuse(w http.ResponseWriter, ev audit.Event, status int, reason string) {
@@ -129,9 +239,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // decode reads the body of an authenticated call; a bad body is refused and audited
 // like any other refusal.
-func (s *Server) decode(w http.ResponseWriter, r *http.Request, c *call, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	d := json.NewDecoder(r.Body)
+func (s *Server) decode(w http.ResponseWriter, c *call, v any) bool {
+	d := json.NewDecoder(bytes.NewReader(c.body))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
 		s.refuse(w, c.event, http.StatusBadRequest, "bad request: "+err.Error())
@@ -141,7 +250,7 @@ func (s *Server) decode(w http.ResponseWriter, r *http.Request, c *call, v any) 
 }
 
 func (s *Server) githubToken(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.authenticate(w, r, "github", "")
+	c, ok := s.authenticate(w, r, "github", "", maxBody)
 	if !ok {
 		return
 	}
@@ -149,7 +258,7 @@ func (s *Server) githubToken(w http.ResponseWriter, r *http.Request) {
 		Repo        string            `json:"repo"`
 		Permissions map[string]string `json:"permissions"`
 	}
-	if !s.decode(w, r, c, &in) {
+	if !s.decode(w, c, &in) {
 		return
 	}
 	c.event.Target = in.Repo
@@ -157,21 +266,26 @@ func (s *Server) githubToken(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, c.event, http.StatusBadRequest, "invalid repository name")
 		return
 	}
-	perms, err := authz.GitHub(c.client, in.Repo, in.Permissions)
+	perms, err := authz.GitHub(c.client, c.stepUp, in.Repo, in.Permissions)
 	if err != nil {
 		s.refuse(w, c.event, http.StatusForbidden, err.Error())
 		return
 	}
 	c.event.Scope = perms
+	if !s.throttle(w, c) {
+		return
+	}
 	if c.snap.AppKey == nil {
 		s.refuse(w, c.event, http.StatusServiceUnavailable, "the App key is not loaded")
 		return
 	}
 	tok, err := s.GitHub.Mint(r.Context(), c.snap.AppKey, in.Repo, perms)
 	if err != nil {
-		s.refuse(w, c.event, http.StatusBadGateway, err.Error())
+		s.upstreamError(w, c, "GitHub", err)
 		return
 	}
+	sum := sha256.Sum256([]byte(tok.Token))
+	c.event.ExpiresAt, c.event.TokenSHA256 = &tok.ExpiresAt, hex.EncodeToString(sum[:8])
 	s.grant(w, c.event, map[string]any{
 		"token": tok.Token, "expires_at": tok.ExpiresAt,
 		"repo": s.Owner + "/" + in.Repo, "permissions": tok.Permissions,
@@ -179,7 +293,7 @@ func (s *Server) githubToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) awsCreds(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.authenticate(w, r, "aws", "")
+	c, ok := s.authenticate(w, r, "aws", "", maxBody)
 	if !ok {
 		return
 	}
@@ -187,11 +301,11 @@ func (s *Server) awsCreds(w http.ResponseWriter, r *http.Request) {
 		Role            string `json:"role"`
 		DurationSeconds int32  `json:"duration_seconds"`
 	}
-	if !s.decode(w, r, c, &in) {
+	if !s.decode(w, c, &in) {
 		return
 	}
 	c.event.Target = in.Role
-	if err := authz.AWS(c.client, in.Role); err != nil {
+	if err := authz.AWS(c.client, c.stepUp, in.Role); err != nil {
 		s.refuse(w, c.event, http.StatusForbidden, err.Error())
 		return
 	}
@@ -200,14 +314,26 @@ func (s *Server) awsCreds(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, c.event, http.StatusForbidden, fmt.Sprintf("aws role %q is not in the registry", in.Role))
 		return
 	}
+	if !awssts.ValidDuration(*role, in.DurationSeconds) {
+		s.refuse(w, c.event, http.StatusBadRequest, fmt.Sprintf("duration_seconds %d: want 0 (the maximum) or 900..%d for role %s", in.DurationSeconds, role.MaxSessionSeconds, role.Name))
+		return
+	}
+	if !s.throttle(w, c) {
+		return
+	}
 	if c.snap.AWSKey == nil {
 		s.refuse(w, c.event, http.StatusServiceUnavailable, "the broker's AWS key is not loaded")
 		return
 	}
-	creds, err := s.AWS.Assume(r.Context(), *c.snap.AWSKey, *role, c.client.Name, in.DurationSeconds)
+	creds, err := s.AWS.Assume(r.Context(), *c.snap.AWSKey, *role, c.client.Name, in.DurationSeconds, c.event.Request)
 	if err != nil {
-		s.refuse(w, c.event, http.StatusBadGateway, err.Error())
+		s.upstreamError(w, c, "AWS STS", err)
 		return
+	}
+	c.event.ExpiresAt, c.event.AssumedRoleID = &creds.ExpiresAt, creds.AssumedRoleID
+	c.event.DurationSeconds = in.DurationSeconds
+	if c.event.DurationSeconds == 0 {
+		c.event.DurationSeconds = role.MaxSessionSeconds
 	}
 	s.grant(w, c.event, creds)
 }
@@ -220,12 +346,15 @@ type secretResponse struct {
 
 func (s *Server) secret(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	c, ok := s.authenticate(w, r, "static", name)
+	c, ok := s.authenticate(w, r, "static", name, maxBody)
 	if !ok {
 		return
 	}
-	if err := authz.Static(c.client, name); err != nil {
+	if err := authz.Static(c.client, c.stepUp, name); err != nil {
 		s.refuse(w, c.event, http.StatusForbidden, err.Error())
+		return
+	}
+	if !s.throttle(w, c) {
 		return
 	}
 	st, ok := c.snap.Registry.Static(name)
@@ -257,11 +386,11 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	snap := s.Store.Get()
 	peer, err := identity.Lookup(r.Context(), s.WhoIs, r.RemoteAddr)
 	if err != nil {
-		s.refuse(w, audit.Event{Peer: r.RemoteAddr, Engine: "whoami"}, http.StatusForbidden, "peer identity unavailable")
+		s.refuse(w, audit.Event{Request: requestID(r), Peer: r.RemoteAddr, Engine: "whoami"}, http.StatusForbidden, "peer identity unavailable")
 		return
 	}
 	out := whoamiResponse{Peer: peer}
-	ev := audit.Event{Event: "whoami", Peer: peer.Addr, Node: peer.Node, NodeKey: peer.NodeKey, Tags: peer.Tags, Login: peer.Login, Engine: "whoami", Status: http.StatusOK}
+	ev := audit.Event{Event: "whoami", Request: requestID(r), Peer: peer.Addr, Node: peer.Node, NodeKey: peer.NodeKey, Tags: peer.Tags, Login: peer.Login, Engine: "whoami", Status: http.StatusOK}
 	if c, err := identity.Resolve(peer, r.Header.Get("Authorization"), snap); err != nil {
 		out.Denied, ev.Reason = err.Error(), err.Error()
 	} else {

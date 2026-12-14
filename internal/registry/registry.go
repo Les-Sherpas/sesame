@@ -13,7 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/Les-Sherpas/sesame/internal/stepup"
 )
 
 const (
@@ -21,6 +24,8 @@ const (
 	KindCIRepoPR = "ci-repo-pr"
 	KindOperator = "operator"
 	Wildcard     = "*"
+	// KindGPGKey is the static secret kind the apt signing oracle signs with.
+	KindGPGKey = "gpg-key"
 )
 
 // AppPermissions is what the GitHub App les-sherpas-woodpecker-ci (App ID 6134022)
@@ -46,6 +51,9 @@ var (
 	nodeKey = regexp.MustCompile(`^nodekey:[0-9a-f]{64}$`)
 	// Events a CI handle may carry. pull_request belongs to the :pr handle alone.
 	ciEvents = []string{"push", "manual", "tag", "cron", "deployment", "release"}
+	// A GitHub login: what `owner` holds. The SSM document of the infrastructure repo
+	// interpolates it into a root shell, so nothing else may pass (ARCH-13).
+	githubLogin = regexp.MustCompile(`^[A-Za-z0-9](-?[A-Za-z0-9])*$`)
 )
 
 type Registry struct {
@@ -64,13 +72,34 @@ type Client struct {
 	// from a node whose key is listed. An operator with none is refused.
 	NodeKeys     []string `yaml:"node_keys"`
 	HandleEvents []string `yaml:"handle_events"`
-	Allow        []Grant  `yaml:"allow"`
+	// Allow is what the client gets on every request. An operator's daily allow holds
+	// named grants and read-only access to every repository; anything wider is in
+	// BreakGlass.
+	Allow []Grant `yaml:"allow"`
+	// BreakGlass, for an operator only, adds its grants to a request signed with one of
+	// its step-up keys (internal/stepup).
+	BreakGlass *BreakGlass `yaml:"break_glass"`
+}
+
+type BreakGlass struct {
+	// StepUpKeys are authorized_keys lines of hardware-held keys (a Secure Enclave key
+	// behind Touch ID, served by an ssh-agent), of a type in stepup.KeyTypes.
+	StepUpKeys []string `yaml:"step_up_keys"`
+	Allow      []Grant  `yaml:"allow"`
 }
 
 type Grant struct {
-	GitHub *GitHubGrant `yaml:"github"`
-	AWS    *AWSGrant    `yaml:"aws"`
-	Static *StaticGrant `yaml:"static"`
+	GitHub  *GitHubGrant  `yaml:"github"`
+	AWS     *AWSGrant     `yaml:"aws"`
+	Static  *StaticGrant  `yaml:"static"`
+	AptSign *AptSignGrant `yaml:"apt_sign"`
+}
+
+// AptSignGrant lets a client have the broker sign apt Release files of the given
+// suites with the gpg-key static secret Key, which it never receives.
+type AptSignGrant struct {
+	Key    string   `yaml:"key"`
+	Suites []string `yaml:"suites"`
 }
 
 type GitHubGrant struct {
@@ -176,6 +205,57 @@ func (r *Registry) Client(name string) (*Client, bool) {
 	return nil, false
 }
 
+// Grants is what the client gets on a request: its allow, plus its break-glass allow
+// when the request carries a verified step-up signature.
+func (c *Client) Grants(breakGlass bool) []Grant {
+	if !breakGlass || c.BreakGlass == nil {
+		return c.Allow
+	}
+	return append(slices.Clone(c.Allow), c.BreakGlass.Allow...)
+}
+
+// Warnings lists what the registry still accepts for compatibility but will refuse:
+// an operator without a break_glass entry holding a wildcard beyond read-only GitHub
+// access in its daily allow.
+func (r *Registry) Warnings() []string {
+	var out []string
+	for _, c := range r.Clients {
+		if c.Kind != KindOperator || c.BreakGlass != nil {
+			continue
+		}
+		for i, g := range c.Allow {
+			if wideWildcard(g) {
+				out = append(out, fmt.Sprintf("client %q: allow[%d]: a wildcard beyond read-only GitHub access belongs in break_glass.allow", c.Name, i))
+			}
+		}
+	}
+	return out
+}
+
+// wideWildcard holds for a wildcard grant an operator may only hold behind a step-up:
+// any wildcard but github repo "*" at read levels only.
+func wideWildcard(g Grant) bool {
+	switch {
+	case g.GitHub != nil:
+		if g.GitHub.Repo != Wildcard {
+			return false
+		}
+		for _, lvl := range g.GitHub.Permissions {
+			if lvl != "read" {
+				return true
+			}
+		}
+		return false
+	case g.AWS != nil:
+		return g.AWS.Role == Wildcard
+	case g.Static != nil:
+		return g.Static.Name == Wildcard
+	case g.AptSign != nil:
+		return g.AptSign.Key == Wildcard || slices.Contains(g.AptSign.Suites, Wildcard)
+	}
+	return false
+}
+
 func (r *Registry) OperatorByLogin(login string) (*Client, bool) {
 	for i := range r.Clients {
 		if c := &r.Clients[i]; c.Kind == KindOperator && login != "" && c.HeadscaleLogin == login {
@@ -233,6 +313,9 @@ func (r *Registry) validate() error {
 		if _, err := time.Parse(time.DateOnly, s.RotateBy); err != nil {
 			return fmt.Errorf("static secret %q: rotate_by %q is not YYYY-MM-DD", s.Name, s.RotateBy)
 		}
+		if err := validOwner(s.Owner); err != nil {
+			return fmt.Errorf("static secret %q: %w", s.Name, err)
+		}
 		statics[s.Name] = s
 	}
 	roles := map[string]bool{}
@@ -259,6 +342,7 @@ func (r *Registry) validate() error {
 	names := map[string]bool{}
 	logins := map[string]bool{}
 	nodeKeys := map[string]string{}
+	stepUpKeys := map[string]string{}
 	for _, c := range r.Clients {
 		if err := c.validate(statics, roles); err != nil {
 			return fmt.Errorf("client %q: %w", c.Name, err)
@@ -279,13 +363,42 @@ func (r *Registry) validate() error {
 			}
 			nodeKeys[k] = c.Name
 		}
+		if c.BreakGlass != nil {
+			for _, line := range c.BreakGlass.StepUpKeys {
+				k, _ := stepup.ParseKey(line) // valid: c.validate checked it
+				fp := ssh.FingerprintSHA256(k)
+				if owner, dup := stepUpKeys[fp]; dup {
+					return fmt.Errorf("client %q: step-up key %s is already registered to %q", c.Name, fp, owner)
+				}
+				stepUpKeys[fp] = c.Name
+			}
+		}
 	}
 	return nil
 }
 
+func validOwner(owner string) error {
+	if owner != "" && (len(owner) > 39 || !githubLogin.MatchString(owner)) {
+		return fmt.Errorf("owner %q is not a GitHub login (%s, at most 39 characters)", owner, githubLogin)
+	}
+	return nil
+}
+
+// wildcards says which wildcard grants an allow list may hold.
+type wildcards int
+
+const (
+	noWildcard   wildcards = iota // a CI client
+	readWildcard                  // an operator's daily allow: github repo "*" read-only
+	anyWildcard                   // break_glass.allow, and a legacy operator allow
+)
+
 func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool) error {
 	if !clientName.MatchString(c.Name) {
 		return fmt.Errorf("name must match %s", clientName)
+	}
+	if err := validOwner(c.Owner); err != nil {
+		return err
 	}
 	operator := c.Kind == KindOperator
 	switch c.Kind {
@@ -332,72 +445,138 @@ func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool)
 			return fmt.Errorf("node_keys: %q must match %s", k, nodeKey)
 		}
 	}
-	for i, g := range c.Allow {
-		n := 0
-		for _, set := range []bool{g.GitHub != nil, g.AWS != nil, g.Static != nil} {
-			if set {
-				n++
-			}
+	daily := noWildcard
+	if operator {
+		// An operator without break_glass keeps today's wildcards (Warnings reports them)
+		// until every registry has moved them behind a step-up.
+		daily = anyWildcard
+		if c.BreakGlass != nil {
+			daily = readWildcard
 		}
-		if n != 1 {
-			return fmt.Errorf("allow[%d]: exactly one of github, aws, static", i)
+	}
+	if err := c.validateGrants("allow", c.Allow, daily, statics, roles); err != nil {
+		return err
+	}
+	if c.BreakGlass == nil {
+		return nil
+	}
+	if !operator {
+		return errors.New("only an operator has break_glass")
+	}
+	if len(c.BreakGlass.StepUpKeys) == 0 {
+		return errors.New("break_glass.step_up_keys is empty")
+	}
+	for _, line := range c.BreakGlass.StepUpKeys {
+		if _, err := stepup.ParseKey(line); err != nil {
+			return fmt.Errorf("break_glass: %w", err)
 		}
-		switch {
-		case g.GitHub != nil:
-			if g.GitHub.Repo == Wildcard {
-				if !operator {
-					return fmt.Errorf("allow[%d]: repo \"*\" is for operators only", i)
-				}
-			} else if !plainName.MatchString(g.GitHub.Repo) {
-				return fmt.Errorf("allow[%d]: repo %q must match %s", i, g.GitHub.Repo, plainName)
+	}
+	if len(c.BreakGlass.Allow) == 0 {
+		return errors.New("break_glass.allow is empty")
+	}
+	return c.validateGrants("break_glass.allow", c.BreakGlass.Allow, anyWildcard, statics, roles)
+}
+
+func (c Client) validateGrants(field string, allow []Grant, wild wildcards, statics map[string]StaticSecret, roles map[string]bool) error {
+	for i, g := range allow {
+		if err := c.validateGrant(g, wild, statics, roles); err != nil {
+			return fmt.Errorf("%s[%d]: %w", field, i, err)
+		}
+	}
+	return nil
+}
+
+func (c Client) validateGrant(g Grant, wild wildcards, statics map[string]StaticSecret, roles map[string]bool) error {
+	n := 0
+	for _, set := range []bool{g.GitHub != nil, g.AWS != nil, g.Static != nil, g.AptSign != nil} {
+		if set {
+			n++
+		}
+	}
+	if n != 1 {
+		return errors.New("exactly one of github, aws, static, apt_sign")
+	}
+	if wild == readWildcard && wideWildcard(g) {
+		return errors.New("an operator with break_glass holds wildcards beyond read-only GitHub access in break_glass.allow only")
+	}
+	switch {
+	case g.GitHub != nil:
+		if g.GitHub.Repo == Wildcard {
+			if wild == noWildcard {
+				return errors.New(`repo "*" is for operators only`)
 			}
-			if len(g.GitHub.Permissions) == 0 {
-				return fmt.Errorf("allow[%d]: permissions is empty", i)
-			}
-			if !operator && slices.Contains(ProtectedRepos, g.GitHub.Repo) && !c.releasesItself(g.GitHub.Repo) {
-				for p, lvl := range g.GitHub.Permissions {
-					if Level(lvl) > 1 {
-						return fmt.Errorf("allow[%d]: %s=%s on %s: a CI client writes to a protected repository only as its own tag-only release client", i, p, lvl, g.GitHub.Repo)
-					}
-				}
-			}
+		} else if !plainName.MatchString(g.GitHub.Repo) {
+			return fmt.Errorf("repo %q must match %s", g.GitHub.Repo, plainName)
+		}
+		if len(g.GitHub.Permissions) == 0 {
+			return errors.New("permissions is empty")
+		}
+		if wild == noWildcard && slices.Contains(ProtectedRepos, g.GitHub.Repo) && !c.releasesItself(g.GitHub.Repo) {
 			for p, lvl := range g.GitHub.Permissions {
-				ceiling, known := AppPermissions[p]
-				switch {
-				case !known:
-					return fmt.Errorf("allow[%d]: the App holds no permission %q", i, p)
-				case Level(lvl) == 0:
-					return fmt.Errorf("allow[%d]: %s=%q: level must be read or write", i, p, lvl)
-				case Level(lvl) > Level(ceiling):
-					return fmt.Errorf("allow[%d]: %s=%s exceeds the App's %s", i, p, lvl, ceiling)
-				case c.Kind == KindCIRepoPR && lvl != "read":
-					return fmt.Errorf("allow[%d]: a pull-request client gets read permissions only", i)
+				if Level(lvl) > 1 {
+					return fmt.Errorf("%s=%s on %s: a CI client writes to a protected repository only as its own tag-only release client", p, lvl, g.GitHub.Repo)
 				}
 			}
-		case g.AWS != nil:
-			if c.Kind == KindCIRepoPR {
-				return fmt.Errorf("allow[%d]: a pull-request client gets no AWS role", i)
+		}
+		for p, lvl := range g.GitHub.Permissions {
+			ceiling, known := AppPermissions[p]
+			switch {
+			case !known:
+				return fmt.Errorf("the App holds no permission %q", p)
+			case Level(lvl) == 0:
+				return fmt.Errorf("%s=%q: level must be read or write", p, lvl)
+			case Level(lvl) > Level(ceiling):
+				return fmt.Errorf("%s=%s exceeds the App's %s", p, lvl, ceiling)
+			case c.Kind == KindCIRepoPR && lvl != "read":
+				return errors.New("a pull-request client gets read permissions only")
 			}
-			if g.AWS.Role == Wildcard {
-				if !operator {
-					return fmt.Errorf("allow[%d]: role \"*\" is for operators only", i)
+		}
+	case g.AWS != nil:
+		if c.Kind == KindCIRepoPR {
+			return errors.New("a pull-request client gets no AWS role")
+		}
+		if g.AWS.Role == Wildcard {
+			if wild == noWildcard {
+				return errors.New(`role "*" is for operators only`)
+			}
+		} else if !roles[g.AWS.Role] {
+			return fmt.Errorf("aws role %q is not in aws_roles", g.AWS.Role)
+		}
+	case g.Static != nil:
+		if g.Static.Name == Wildcard {
+			if wild == noWildcard {
+				return errors.New(`static "*" is for operators only`)
+			}
+			return nil
+		}
+		s, ok := statics[g.Static.Name]
+		if !ok {
+			return fmt.Errorf("static secret %q is not in static_secrets", g.Static.Name)
+		}
+		if c.Kind == KindCIRepoPR && !readOnly(s) {
+			return errors.New("a pull-request client gets only a read-scoped static secret")
+		}
+	case g.AptSign != nil:
+		if c.Kind == KindCIRepoPR {
+			return errors.New("a pull-request client signs nothing")
+		}
+		if g.AptSign.Key == Wildcard {
+			if wild == noWildcard {
+				return errors.New(`apt_sign key "*" is for operators only`)
+			}
+		} else if s, ok := statics[g.AptSign.Key]; !ok || s.Kind != KindGPGKey {
+			return fmt.Errorf("apt_sign key %q is not a static secret of kind %s", g.AptSign.Key, KindGPGKey)
+		}
+		if len(g.AptSign.Suites) == 0 {
+			return errors.New("apt_sign suites is empty")
+		}
+		for _, s := range g.AptSign.Suites {
+			if s == Wildcard {
+				if wild == noWildcard {
+					return errors.New(`apt_sign suite "*" is for operators only`)
 				}
-			} else if !roles[g.AWS.Role] {
-				return fmt.Errorf("allow[%d]: aws role %q is not in aws_roles", i, g.AWS.Role)
-			}
-		case g.Static != nil:
-			if g.Static.Name == Wildcard {
-				if !operator {
-					return fmt.Errorf("allow[%d]: static \"*\" is for operators only", i)
-				}
-				continue
-			}
-			s, ok := statics[g.Static.Name]
-			if !ok {
-				return fmt.Errorf("allow[%d]: static secret %q is not in static_secrets", i, g.Static.Name)
-			}
-			if c.Kind == KindCIRepoPR && !readOnly(s) {
-				return fmt.Errorf("allow[%d]: a pull-request client gets only a read-scoped static secret", i)
+			} else if !plainName.MatchString(s) {
+				return fmt.Errorf("apt_sign suite %q must match %s", s, plainName)
 			}
 		}
 	}

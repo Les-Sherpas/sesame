@@ -2,7 +2,7 @@
 # Signs a sesame release and attaches its SBOMs and provenance. Run by the `attest` step of
 # .woodpecker/release.yaml after both images are pushed and dist/sesame-darwin-arm64 is built.
 #
-#   images: cosign signature, an SPDX SBOM attestation (type spdxjson) and a SLSA v1
+#   images: pushed from the kaniko tarballs in $DIST, then a cosign signature, an SPDX SBOM attestation (type spdxjson) and a SLSA v1
 #           provenance attestation (type slsaprovenance1), each on the pushed digest
 #   darwin: dist/sesame-darwin-arm64.sigstore.json (signature bundle) and the SBOM and
 #           provenance as attestation bundles (*.sbom.sigstore.json, *.provenance.sigstore.json)
@@ -52,8 +52,13 @@ sign=(--key "$COSIGN_KEY" --signing-config "$(dirname "$0")/cosign-signing-confi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# Each image was built to $DIST/<name>.tar (kaniko --no-push). crane push prints the
+# pushed digest: that digest is what gets signed, never one read back from the tag.
 for name in sesame-broker sesame; do
-	digest=$(crane digest "$IMAGE_REPO/$name:$CI_COMMIT_TAG")
+	pushed=$(crane push "$DIST/$name.tar" "$IMAGE_REPO/$name:$CI_COMMIT_TAG")
+	digest=${pushed##*@}
+	[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "crane push of $name printed $pushed, not a digest" >&2; exit 1; }
+	rm -f "$DIST/$name.tar"
 	ref="$IMAGE_REPO/$name@$digest"
 	syft scan "registry:$ref" -q -o "spdx-json=$work/$name.spdx.json"
 	provenance "$ref" >"$work/$name.provenance.json"

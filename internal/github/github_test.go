@@ -44,14 +44,15 @@ func TestMint(t *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusCreated)
-			w.Write([]byte(`{"token":"ghs_abc","expires_at":"2026-12-12T11:00:00Z","permissions":{"contents":"write"}}`))
+			w.Write([]byte(`{"token":"ghs_abc","expires_at":"2026-12-12T11:00:00Z","permissions":{"contents":"write","metadata":"read"},"repository_selection":"selected","repositories":[{"name":"homebrew-tap"}]}`))
 		default:
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		}
 	}))
 	defer srv.Close()
 
-	m := &Minter{BaseURL: srv.URL, Owner: "Les-Sherpas", AppID: 6134022, HTTP: srv.Client(), Now: time.Now}
+	now := time.Now()
+	m := &Minter{BaseURL: srv.URL, Owner: "Les-Sherpas", AppID: 6134022, HTTP: srv.Client(), Now: func() time.Time { return now }}
 	for i := 0; i < 2; i++ {
 		got, err := m.Mint(context.Background(), key, "homebrew-tap", map[string]string{"contents": "write"})
 		if err != nil {
@@ -63,6 +64,13 @@ func TestMint(t *testing.T) {
 	}
 	if n := installLookups.Load(); n != 1 {
 		t.Fatalf("installation looked up %d times, want 1 (cached)", n)
+	}
+	now = now.Add(installTTL)
+	if _, err := m.Mint(context.Background(), key, "homebrew-tap", map[string]string{"contents": "write"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := installLookups.Load(); n != 2 {
+		t.Fatalf("installation looked up %d times after the TTL, want 2", n)
 	}
 
 	_, err = m.Mint(context.Background(), key, "missing", map[string]string{"contents": "read"})

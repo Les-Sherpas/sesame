@@ -1,9 +1,16 @@
 // Package audit writes one JSON line per broker event to stdout, which the k3s log
 // collector ships to VictoriaLogs. No field ever holds a credential value.
+//
+// Lines are numbered from 1 at each start (seq) and chained: prev is the SHA-256 of the
+// previous line's bytes. A gap in seq, or a prev that does not match, shows a line that
+// was dropped or altered between the broker and the log store.
 package audit
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -33,16 +40,37 @@ type Event struct {
 type Logger struct {
 	W   io.Writer
 	Now func() time.Time
-	mu  sync.Mutex
+	// Err receives a line about every event that could not be written to W (stderr in
+	// the broker: the container's other stream).
+	Err io.Writer
+
+	mu   sync.Mutex
+	seq  uint64
+	prev [sha256.Size]byte
 }
 
 func (l *Logger) Log(e Event) {
 	e.Time = l.Now().UTC()
-	b, err := json.Marshal(e)
-	if err != nil {
-		return
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, _ = l.W.Write(append(b, '\n'))
+	l.seq++
+	e.Seq, e.Prev = l.seq, hex.EncodeToString(l.prev[:])
+	b, err := json.Marshal(e)
+	if err != nil {
+		l.fail(e, err)
+		return
+	}
+	b = append(b, '\n')
+	if _, err := l.W.Write(b); err != nil {
+		l.fail(e, err)
+		return
+	}
+	l.prev = sha256.Sum256(b)
+}
+
+// fail reports an event that was not written; its seq stays used, so the gap shows.
+func (l *Logger) fail(e Event, err error) {
+	if l.Err != nil {
+		fmt.Fprintf(l.Err, "audit: event %d (%s) not written: %v\n", e.Seq, e.Event, err)
+	}
 }

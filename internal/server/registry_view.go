@@ -5,8 +5,11 @@ import (
 	"slices"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/Les-Sherpas/sesame/internal/material"
 	"github.com/Les-Sherpas/sesame/internal/registry"
+	"github.com/Les-Sherpas/sesame/internal/stepup"
 )
 
 // The read-only registry view the web UI renders. It carries names, grants, rotation
@@ -26,27 +29,47 @@ type registryResponse struct {
 	Registered     []registeredView   `json:"registered"`
 }
 
-// clientView holds headscale_login and node_keys (public WireGuard keys) for an operator only, and handle_events and
-// handle_loaded for a CI client only.
+// clientView holds headscale_login, node_keys (public WireGuard keys) and the fingerprints of
+// the step-up keys for an operator only, and handle_events and handle_loaded for a CI client only.
 type clientView struct {
 	Name           string      `json:"name"`
 	Kind           string      `json:"kind"`
 	Owner          string      `json:"owner,omitempty"`
 	HeadscaleLogin string      `json:"headscale_login,omitempty"`
 	NodeKeys       []string    `json:"node_keys,omitempty"`
+	StepUpKeys     []string    `json:"step_up_keys,omitempty"`
 	HandleEvents   []string    `json:"handle_events,omitempty"`
 	HandleLoaded   *bool       `json:"handle_loaded,omitempty"`
 	Allow          []grantView `json:"allow"`
 }
 
 // grantView is one allow entry, tagged by type: github carries repo and permissions,
-// aws carries role, static carries name.
+// aws carries role, static carries name, apt_sign carries name (the key) and suites.
+// break_glass marks an entry of break_glass.allow, granted only with a step-up.
 type grantView struct {
 	Type        string            `json:"type"`
 	Repo        string            `json:"repo,omitempty"`
 	Permissions map[string]string `json:"permissions,omitempty"`
 	Role        string            `json:"role,omitempty"`
 	Name        string            `json:"name,omitempty"`
+	Suites      []string          `json:"suites,omitempty"`
+	BreakGlass  bool              `json:"break_glass,omitempty"`
+}
+
+func viewGrant(g registry.Grant, breakGlass bool) grantView {
+	var v grantView
+	switch {
+	case g.GitHub != nil:
+		v = grantView{Type: "github", Repo: g.GitHub.Repo, Permissions: g.GitHub.Permissions}
+	case g.AWS != nil:
+		v = grantView{Type: "aws", Role: g.AWS.Role}
+	case g.Static != nil:
+		v = grantView{Type: "static", Name: g.Static.Name}
+	case g.AptSign != nil:
+		v = grantView{Type: "apt_sign", Name: g.AptSign.Key, Suites: slices.Clone(g.AptSign.Suites)}
+	}
+	v.BreakGlass = breakGlass
+	return v
 }
 
 type staticSecretView struct {
@@ -75,7 +98,7 @@ type registeredView struct {
 
 // registryView serves the registry to an operator. A CI handle has no use for it.
 func (s *Server) registryView(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.authenticate(w, r, "registry", "")
+	c, ok := s.authenticate(w, r, "registry", "", maxBody)
 	if !ok {
 		return
 	}
@@ -114,18 +137,23 @@ func buildRegistryView(snap *material.Snapshot, now time.Time) registryResponse 
 		v := clientView{Name: c.Name, Kind: c.Kind, Owner: c.Owner, Allow: make([]grantView, 0, len(c.Allow))}
 		if c.Kind == registry.KindOperator {
 			v.HeadscaleLogin, v.NodeKeys = c.HeadscaleLogin, slices.Clone(c.NodeKeys)
+			if c.BreakGlass != nil {
+				for _, line := range c.BreakGlass.StepUpKeys {
+					if k, err := stepup.ParseKey(line); err == nil {
+						v.StepUpKeys = append(v.StepUpKeys, ssh.FingerprintSHA256(k))
+					}
+				}
+			}
 		} else {
 			loaded := handled[c.Name]
 			v.HandleEvents, v.HandleLoaded = slices.Clone(c.HandleEvents), &loaded
 		}
 		for _, g := range c.Allow {
-			switch {
-			case g.GitHub != nil:
-				v.Allow = append(v.Allow, grantView{Type: "github", Repo: g.GitHub.Repo, Permissions: g.GitHub.Permissions})
-			case g.AWS != nil:
-				v.Allow = append(v.Allow, grantView{Type: "aws", Role: g.AWS.Role})
-			case g.Static != nil:
-				v.Allow = append(v.Allow, grantView{Type: "static", Name: g.Static.Name})
+			v.Allow = append(v.Allow, viewGrant(g, false))
+		}
+		if c.BreakGlass != nil {
+			for _, g := range c.BreakGlass.Allow {
+				v.Allow = append(v.Allow, viewGrant(g, true))
 			}
 		}
 		out.Clients = append(out.Clients, v)

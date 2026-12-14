@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,21 @@ type Token struct {
 	Token       string            `json:"token"`
 	ExpiresAt   time.Time         `json:"expires_at"`
 	Permissions map[string]string `json:"permissions"`
+	// What the token covers, as GitHub reports it: Mint refuses a token whose coverage
+	// is not exactly the one repository and the permissions it asked for.
+	RepositorySelection string `json:"repository_selection"`
+	Repositories        []struct {
+		Name string `json:"name"`
+	} `json:"repositories"`
+}
+
+// installTTL bounds how long an installation ID is trusted: a reinstalled App gets a
+// new one.
+const installTTL = time.Hour
+
+type install struct {
+	id int64
+	at time.Time
 }
 
 type Minter struct {
@@ -31,7 +47,7 @@ type Minter struct {
 	Now     func() time.Time
 
 	mu       sync.Mutex
-	installs map[string]int64
+	installs map[string]install
 }
 
 func (m *Minter) Mint(ctx context.Context, key *rsa.PrivateKey, repo string, perms map[string]string) (*Token, error) {
@@ -52,7 +68,33 @@ func (m *Minter) Mint(ctx context.Context, key *rsa.PrivateKey, repo string, per
 	if err := m.call(ctx, http.MethodPost, path, appToken, body, http.StatusCreated, &t); err != nil {
 		return nil, err
 	}
+	if err := t.covers(repo, perms); err != nil {
+		return nil, fmt.Errorf("github POST %s: %w", path, err)
+	}
 	return &t, nil
+}
+
+// covers checks that GitHub minted what was asked: one repository, selected, and the
+// requested permissions at the requested levels. GitHub adds metadata=read to every
+// installation token; nothing else may be added.
+func (t *Token) covers(repo string, perms map[string]string) error {
+	if t.Token == "" {
+		return errors.New("the response holds no token")
+	}
+	if t.RepositorySelection != "selected" || len(t.Repositories) != 1 || t.Repositories[0].Name != repo {
+		return fmt.Errorf("the token covers %q repositories %v, not exactly %s", t.RepositorySelection, t.Repositories, repo)
+	}
+	for p, lvl := range perms {
+		if t.Permissions[p] != lvl {
+			return fmt.Errorf("the token holds %s=%q, not the requested %s", p, t.Permissions[p], lvl)
+		}
+	}
+	for p, lvl := range t.Permissions {
+		if _, asked := perms[p]; !asked && (p != "metadata" || lvl != "read") {
+			return fmt.Errorf("the token holds %s=%s, which was not requested", p, lvl)
+		}
+	}
+	return nil
 }
 
 // appJWT is the App's own 9-minute credential, backdated a minute for clock skew.
@@ -67,11 +109,12 @@ func (m *Minter) appJWT(key *rsa.PrivateKey) (string, error) {
 }
 
 func (m *Minter) installation(ctx context.Context, appToken, repo string) (int64, error) {
+	now := m.Now()
 	m.mu.Lock()
-	id, ok := m.installs[repo]
+	in, ok := m.installs[repo]
 	m.mu.Unlock()
-	if ok {
-		return id, nil
+	if ok && now.Sub(in.at) < installTTL {
+		return in.id, nil
 	}
 	var out struct {
 		ID int64 `json:"id"`
@@ -81,9 +124,14 @@ func (m *Minter) installation(ctx context.Context, appToken, repo string) (int64
 	}
 	m.mu.Lock()
 	if m.installs == nil {
-		m.installs = map[string]int64{}
+		m.installs = map[string]install{}
 	}
-	m.installs[repo] = out.ID
+	for r, in := range m.installs {
+		if now.Sub(in.at) >= installTTL {
+			delete(m.installs, r)
+		}
+	}
+	m.installs[repo] = install{out.ID, now}
 	m.mu.Unlock()
 	return out.ID, nil
 }
