@@ -1,7 +1,8 @@
 # Manual: proves a Linux pipeline reaches the broker through sesame proxy and mints with its
 # handle; refuses another repository. One workflow per box, pinned by the agent's hostname
 # label (every agent advertises it), so each box is proven rather than left to the scheduler.
-# Its `sesame whoami` names that box's proxy node.
+# Its `sesame whoami` names that box's proxy node. The handle is the sesame:smoke client's
+# (secret sesame_client_smoke): manual events only, contents=read on sesame, nothing else.
 when:
   - event: manual
 
@@ -27,7 +28,7 @@ steps:
     environment:
       SESAME_URL: http://172.17.0.1:1055
       SESAME_HANDLE:
-        from_secret: sesame_client
+        from_secret: sesame_client_smoke
     commands:
       - echo "machine $CI_MACHINE"
       - ./.sesame/sesame whoami
@@ -35,3 +36,4 @@ steps:
         t=$(./.sesame/sesame mint sesame)
         printf 'Authorization: Bearer %s\n' "$t" | curl -fsS -o /dev/null -w 'github %{http_code}\n' -H @- https://api.github.com/repos/Les-Sherpas/sesame
       - if ./.sesame/sesame mint overlord-plugins; then echo "minted for a repository outside the grant" && exit 1; fi
+      - if ./.sesame/sesame mint sesame --perm contents=write; then echo "the smoke handle minted a write token" && exit 1; fi

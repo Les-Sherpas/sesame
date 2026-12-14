@@ -32,12 +32,13 @@ func main() {
 	}
 }
 
-// reloadEvent names the snapshot in service: its digest and how many handles it admits.
+// reloadEvent names the snapshot in service: its digest, the SHA-256 of the registry it
+// enforces and how many handles it admits.
 func reloadEvent(event, reason string, s *material.Snapshot) audit.Event {
 	e := audit.Event{Event: event, Reason: reason}
 	if s != nil {
 		n := len(s.Handles)
-		e.Digest, e.Handles = s.Digest, &n
+		e.Digest, e.RegistrySHA256, e.Handles = s.Digest, s.RegistrySHA256, &n
 	}
 	return e
 }

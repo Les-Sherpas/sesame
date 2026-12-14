@@ -30,13 +30,21 @@ var AppPermissions = map[string]string{
 	"metadata": "read", "pull_requests": "write", "statuses": "write",
 }
 
+// ProtectedRepos hold the deploy state, the infrastructure and the broker itself: a
+// write there from CI is a write to production or to the broker's own policy. No CI
+// client gets a write-level permission on them, except the repository's own release
+// client (unsuffixed, handle_events exactly [tag]) on that repository.
+var ProtectedRepos = []string{"sesame", "sherpas-eks-gitops", "sherpas-gitops", "sherpas-infrastructure"}
+
 var (
-	clientName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(:pr)?$`)
+	// A CI client is its repository's name, or <repo>:<role> for a second handle on the
+	// same repository (":pr" is the pull-request handle, kind ci-repo-pr).
+	clientName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(:[a-z0-9][a-z0-9-]*)?$`)
 	plainName  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	repoName   = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	// A WireGuard node public key as tailscale's key.NodePublic.String() prints it.
 	nodeKey = regexp.MustCompile(`^nodekey:[0-9a-f]{64}$`)
-	// Events a push handle may carry. pull_request belongs to the :pr handle alone.
+	// Events a CI handle may carry. pull_request belongs to the :pr handle alone.
 	ciEvents = []string{"push", "manual", "tag", "cron", "deployment", "release"}
 )
 
@@ -135,8 +143,11 @@ func Level(v string) int {
 	return 0
 }
 
-// RepoOf is the repository a CI client belongs to: its name without ":pr".
-func RepoOf(client string) string { return strings.TrimSuffix(client, ":pr") }
+// RepoOf is the repository a CI client belongs to: its name without its ":<role>".
+func RepoOf(client string) string {
+	repo, _, _ := strings.Cut(client, ":")
+	return repo
+}
 
 // SSMName is the client's name as an SSM path segment, which may not hold ':'.
 func SSMName(client string) string { return strings.ReplaceAll(client, ":", "__") }
@@ -146,12 +157,14 @@ func ValidRepo(name string) bool {
 	return repoName.MatchString(name) && name != "." && name != ".."
 }
 
-// WoodpeckerSecret names the repository secret holding this client's handle.
+// WoodpeckerSecret names the repository secret holding this client's handle:
+// sesame_client, or sesame_client_<role> for <repo>:<role> (sesame_client_pr for ":pr").
 func (c *Client) WoodpeckerSecret() string {
-	if c.Kind == KindCIRepoPR {
-		return "sesame_client_pr"
+	_, role, ok := strings.Cut(c.Name, ":")
+	if !ok {
+		return "sesame_client"
 	}
-	return "sesame_client"
+	return "sesame_client_" + strings.ReplaceAll(role, "-", "_")
 }
 
 func (r *Registry) Client(name string) (*Client, bool) {
@@ -341,6 +354,13 @@ func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool)
 			if len(g.GitHub.Permissions) == 0 {
 				return fmt.Errorf("allow[%d]: permissions is empty", i)
 			}
+			if !operator && slices.Contains(ProtectedRepos, g.GitHub.Repo) && !c.releasesItself(g.GitHub.Repo) {
+				for p, lvl := range g.GitHub.Permissions {
+					if Level(lvl) > 1 {
+						return fmt.Errorf("allow[%d]: %s=%s on %s: a CI client writes to a protected repository only as its own tag-only release client", i, p, lvl, g.GitHub.Repo)
+					}
+				}
+			}
 			for p, lvl := range g.GitHub.Permissions {
 				ceiling, known := AppPermissions[p]
 				switch {
@@ -382,6 +402,12 @@ func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool)
 		}
 	}
 	return nil
+}
+
+// releasesItself holds for repo's own release client: the unsuffixed ci-repo client
+// of repo whose handle is exposed on tag events only.
+func (c Client) releasesItself(repo string) bool {
+	return c.Kind == KindCIRepo && c.Name == repo && slices.Equal(c.HandleEvents, []string{"tag"})
 }
 
 // readOnly holds for a secret whose every declared scope is a read scope.

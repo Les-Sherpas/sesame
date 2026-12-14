@@ -65,8 +65,10 @@ func (d *Denied) Error() string { return d.Reason }
 
 func Resolve(p Peer, authorization string, snap *material.Snapshot) (*registry.Client, error) {
 	if len(p.Tags) > 0 {
-		if !slices.Contains(p.Tags, TagWoodpecker) {
-			return nil, &Denied{http.StatusForbidden, fmt.Sprintf("node tags %v are not admitted", p.Tags)}
+		// Exactly [tag:woodpecker]: a node that also carries another tag was given it by
+		// someone who can tag nodes, and is not a CI node the ACLs were written for.
+		if !slices.Equal(p.Tags, []string{TagWoodpecker}) {
+			return nil, &Denied{http.StatusForbidden, fmt.Sprintf("node tags %v are not admitted: a CI node carries exactly [%s]", p.Tags, TagWoodpecker)}
 		}
 		handle, ok := strings.CutPrefix(authorization, "Bearer ")
 		if !ok || handle == "" {

@@ -7,11 +7,25 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
+
+// DefaultURL is the broker's fully qualified MagicDNS name (Headscale base_domain
+// nodes.sherpas.com). A single-label name would go through the network's search
+// domain whenever MagicDNS is off, and a hostile network could answer it.
+const DefaultURL = "http://sesame.nodes.sherpas.com"
+
+// The tailnet's address ranges: Tailscale's CGNAT IPv4 range and its IPv6 ULA prefix.
+var tailnetPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("fd7a:115c:a1e0::/48"),
+}
 
 type Client struct {
 	BaseURL string
@@ -19,14 +33,45 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-// FromEnv reads SESAME_URL (default http://sesame, the broker's MagicDNS
-// name on a laptop) and SESAME_HANDLE (a CI repository's sesame_client secret).
+// FromEnv reads SESAME_URL and SESAME_HANDLE (a CI repository's sesame_client secret).
+// Without SESAME_URL the client calls DefaultURL and connects only to a tailnet
+// address, whatever the name resolved to; an explicit SESAME_URL (a CI node's
+// sesame proxy, a test broker) is used as given.
 func FromEnv(getenv func(string) string) *Client {
+	hc := &http.Client{Timeout: 30 * time.Second}
 	base := getenv("SESAME_URL")
 	if base == "" {
-		base = "http://sesame"
+		base = DefaultURL
+		hc.Transport = tailnetOnly()
 	}
-	return &Client{BaseURL: strings.TrimRight(base, "/"), Handle: getenv("SESAME_HANDLE"), HTTP: &http.Client{Timeout: 30 * time.Second}}
+	return &Client{BaseURL: strings.TrimRight(base, "/"), Handle: getenv("SESAME_HANDLE"), HTTP: hc}
+}
+
+// tailnetOnly is a transport that dials tailnet addresses alone and no proxy.
+func tailnetOnly() *http.Transport {
+	d := &net.Dialer{
+		Timeout: 10 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error { return CheckTailnet(address) },
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	t.DialContext = d.DialContext
+	return t
+}
+
+// CheckTailnet accepts a resolved "ip:port" inside the tailnet's ranges.
+func CheckTailnet(address string) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("broker address %q: %w", address, err)
+	}
+	ip := ap.Addr().Unmap()
+	for _, p := range tailnetPrefixes {
+		if p.Contains(ip) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s answered with %s, outside the tailnet (100.64.0.0/10): is Tailscale up with MagicDNS? Set SESAME_URL to override", DefaultURL, ip)
 }
 
 type APIError struct {

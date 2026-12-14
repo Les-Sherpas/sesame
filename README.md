@@ -13,6 +13,26 @@ Registry: `machine-credentials.yaml` in `sherpas-infrastructure`. Deployment: `a
 
 An operator is admitted only from a device whose WireGuard node key its registry entry lists in
 `node_keys` (`nodekey:<64 hex>`); an operator with no `node_keys` is refused (`operator node not pinned`).
+A CI node is admitted only if its tags are exactly `[tag:woodpecker]`, and then only with a handle.
+
+`sesame` calls `SESAME_URL`. Unset, it calls `http://sesame.nodes.sherpas.com` (the MagicDNS name) and
+connects only if the name resolves inside the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); set it
+to reach a CI node's `sesame proxy` (`http://172.17.0.1:1055`). `sesame aws <role> --export` prints
+`export` lines for `eval` and refuses any value outside the STS alphabet `[A-Za-z0-9/+=]`.
+
+## Registry rules
+
+`sesame registry check` (and the broker on every reload) refuses a registry where:
+
+- a CI client holds a write permission on `sherpas-gitops`, `sherpas-infrastructure`,
+  `sherpas-eks-gitops` or `sesame`. The one exception is the repository's own release client: the
+  unsuffixed client named after it, with `handle_events: [tag]`, on that repository;
+- a pull-request client (`<repo>:pr`) holds a write permission, an AWS role or a non-read static.
+
+A repository can hold more than one handle: `<repo>:<role>` is a `ci-repo` client whose Woodpecker
+secret is `sesame_client_<role>` (`sesame:smoke` → `sesame_client_smoke`). Each reload logs
+`registry_sha256`, the SHA-256 of the `machine-credentials.yaml` in service: it matches
+`sha256sum machine-credentials.yaml` on the reviewed `sherpas-infrastructure` commit.
 
 ```bash
 go test -race ./...
@@ -23,11 +43,34 @@ sesame mint homebrew-tap --perm contents=write    # prints a 1 h token
 Images: `ghcr.io/les-sherpas/sesame-broker` (private) and `ghcr.io/les-sherpas/sesame` (public), both
 pinned by digest by their consumers. A `v*` tag publishes them and the `sesame-darwin-arm64` release asset.
 
+## Supply chain
+
+`.woodpecker/check.yaml` runs on every push, pull request and the `nightly` cron: gitleaks on the
+history and the tree (`.gitleaks.toml`), govulncheck, and osv-scanner on `go.mod` and
+`web/pnpm-lock.yaml`. Renovate (`renovate.json`) pins and bumps the Go modules, the npm packages and
+every image digest; the release tools in `scripts/install-release-tools.sh` are bumped by hand.
+
+`.woodpecker/release.yaml` signs both images and `sesame-darwin-arm64` with the KMS key
+`alias/sesame-release-signing` (AWS role `sesame-signer`, vended to the `sesame` client on tags only),
+and attaches a signed SPDX SBOM and SLSA v1 provenance to each (`scripts/attest-release.sh`). The
+public key is `cosign.pub`. Nothing is written to the public transparency log.
+
+**Before taking a new pin**, of an image digest or of the darwin asset, run (cosign v3, jq, gh):
+
+```bash
+scripts/verify-release.sh image ghcr.io/les-sherpas/sesame@sha256:<digest> v<tag>
+scripts/verify-release.sh image ghcr.io/les-sherpas/sesame-broker@sha256:<digest> v<tag>
+scripts/verify-release.sh darwin v<tag>
+```
+
+It fails unless the signature verifies against `cosign.pub` and the signed provenance names
+`Les-Sherpas/sesame` at `refs/tags/<tag>`. The digests of a release are in its `IMAGES` asset.
+
 ## Web UI
 
 ```bash
 cd web && pnpm install
-pnpm dev            # http://localhost:5173/ui/, proxies /v1 to SESAME_URL (default http://sesame)
+pnpm dev            # http://localhost:5173/ui/, proxies /v1 to SESAME_URL (default http://sesame.nodes.sherpas.com)
 pnpm run check      # tsc, eslint, prettier, vitest, knip
 pnpm build          # writes internal/ui/dist, which `go build` embeds
 ```
