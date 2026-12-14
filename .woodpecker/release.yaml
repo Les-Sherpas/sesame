@@ -4,8 +4,9 @@
 # (scripts/attest-release.sh; consumers check them with scripts/verify-release.sh).
 # Kaniko, not buildx: buildx's plugin runs privileged (see sherpas-flock .woodpecker/image.yaml).
 # Credentials come from the credential broker (client sesame, secret sesame_client, exposed on
-# tag events only) in the two steps that use them: the sesame-only ghcr.io write PAT of the machine user
-# sherpas-sesame-publisher (static sesame-packages-write), the AWS role sesame-signer (kms:Sign
+# tag events only) in the two steps that use them: a ghcr.io write PAT (static github-packages-write
+# for now; the sesame-only sesame-packages-write of the machine user sherpas-sesame-publisher once
+# it holds a value, see the attest step), the AWS role sesame-signer (kms:Sign
 # on alias/sesame-release-signing) and a contents=write token for the release.
 when:
   - event: tag
@@ -73,7 +74,13 @@ steps:
       - apt-get update -qq && apt-get install -y -qq --no-install-recommends jq >/dev/null
       - scripts/install-release-tools.sh "$TOOLS_DIR"
       - export DOCKER_CONFIG="$(mktemp -d)"
-      - ./.sesame/sesame get sesame-packages-write | "$TOOLS_DIR/crane" auth login ghcr.io -u sherpas-sesame-publisher --password-stdin
+      # github-packages-write (loup-peluso) until the sherpas-sesame-publisher PAT is loaded
+      # into sesame-packages-write: that static secret has no value yet (HTTP 503, v0.1.5).
+      # Through a file, not a pipe: sh has no pipefail, and a failed get logged crane in with
+      # an empty password, which only failed later at the push.
+      - ./.sesame/sesame get github-packages-write > "$DOCKER_CONFIG/pat"
+      - '"$TOOLS_DIR/crane" auth login ghcr.io -u loup-peluso --password-stdin < "$DOCKER_CONFIG/pat"'
+      - rm -f "$DOCKER_CONFIG/pat"
       - creds="$(./.sesame/sesame aws sesame-signer --duration 900 --export)"
       - eval "$creds"
       - unset SESAME_HANDLE creds
