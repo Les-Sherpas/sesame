@@ -47,14 +47,14 @@ func TestParseSkipsOrRefuses(t *testing.T) {
 	big8200 := new(big.Int).Lsh(big.NewInt(1), 8199)
 	huge := strings.TrimSuffix(strings.TrimPrefix(jwkstest.JSON(map[string]crypto.PublicKey{"h": &rsa.PublicKey{N: big8200, E: 65537}}), `{"keys":[`), `]}`)
 	cases := map[string]string{
-		"not JSON":            `{`,
-		"empty":               `{"keys":[]}`,
-		"only a 1024-bit key": `{"keys":[` + weakJWK + `]}`,
-		"RSA exponent 1":      `{"keys":[` + strings.Replace(good, `"e":"AQAB"`, `"e":"AQ"`, 1) + `]}`,
-		"only an enc key":     `{"keys":[` + strings.Replace(good, `"use":"sig"`, `"use":"enc"`, 1) + `]}`,
-		"only an OKP key":     `{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"o","x":"AAAA"}]}`,
-		"only a P-384 key":    `{"keys":[{"kty":"EC","crv":"P-384","kid":"p","x":"AAAA","y":"AAAA"}]}`,
-		"point off the curve": `{"keys":[{"kty":"EC","crv":"P-256","kid":"p","x":"` + strings.Repeat("A", 43) + `","y":"` + strings.Repeat("B", 43) + `"}]}`,
+		"not JSON":             `{`,
+		"empty":                `{"keys":[]}`,
+		"only a 1024-bit key":  `{"keys":[` + weakJWK + `]}`,
+		"RSA exponent 1":       `{"keys":[` + strings.Replace(good, `"e":"AQAB"`, `"e":"AQ"`, 1) + `]}`,
+		"only an enc key":      `{"keys":[` + strings.Replace(good, `"use":"sig"`, `"use":"enc"`, 1) + `]}`,
+		"only an OKP key":      `{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"o","x":"AAAA"}]}`,
+		"only a P-384 key":     `{"keys":[{"kty":"EC","crv":"P-384","kid":"p","x":"AAAA","y":"AAAA"}]}`,
+		"point off the curve":  `{"keys":[{"kty":"EC","crv":"P-256","kid":"p","x":"` + strings.Repeat("A", 43) + `","y":"` + strings.Repeat("B", 43) + `"}]}`,
 		"only an 8200-bit key": `{"keys":[` + huge + `]}`,
 	}
 	for name, doc := range cases {
