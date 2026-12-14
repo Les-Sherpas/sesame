@@ -6,7 +6,7 @@ Registry: `machine-credentials.yaml` in `sherpas-infrastructure`. Deployment: `a
 
 - `cmd/sesame-broker`: a Headscale node (`tag:sesame`, ports 443 and 80 over WireGuard only) vending 1 h single-repository
   GitHub App tokens, STS credentials of the `/sesame/` roles, and custodied static secrets.
-- `cmd/sesame`: `sesame mint | aws | get | whoami | ls | registry check`, operator `sesame admin`, and `sesame proxy` on CI nodes.
+- `cmd/sesame`: `sesame mint | aws | get | apt-sign | whoami | ls | registry check`, operator `sesame admin`, and `sesame proxy` on CI nodes.
 - `web/`: a read-only web UI (React, TypeScript, Zod), embedded in the broker and served at
   `https://sesame.nodes.sherpas.com/ui/` to registered operators. It reads `GET /v1/whoami` and `GET /v1/registry` (names,
   grants, rotation dates, what is loaded; never a credential or handle).
@@ -19,6 +19,97 @@ A CI node is admitted only if its tags are exactly `[tag:woodpecker]`, and then 
 connects only if the name resolves inside the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); set it
 to reach a CI node's `sesame proxy` (`http://172.17.0.1:1055`). `sesame aws <role> --export` prints
 `export` lines for `eval` and refuses any value outside the STS alphabet `[A-Za-z0-9/+=]`.
+
+## Operator scope and break-glass
+
+An operator's `allow` is its daily scope: named grants, and read-only access to every repository
+(`github: { repo: "*", permissions: { … read … } }`). Every wider wildcard (write on `*`, `aws: "*"`,
+`static: "*"`, `apt_sign` on `*`) goes in `break_glass.allow`, which a request gets only with a
+step-up: a signature, by a key listed in `break_glass.step_up_keys`, over the request (method, path,
+body hash), the time (±60 s) and a single-use nonce.
+
+```yaml
+  - name: loup
+    kind: operator
+    headscale_login: loup
+    node_keys: [nodekey:…]
+    allow:
+      - github: { repo: "*", permissions: { contents: read } }
+    break_glass:
+      step_up_keys: ["ecdsa-sha2-nistp256 AAAA… loup Secure Enclave"]
+      allow:
+        - github: { repo: "*", permissions: { contents: write } }
+        - aws: { role: "*" }
+        - static: { name: "*" }
+```
+
+The step-up key is a Secure Enclave P-256 key that requires Touch ID, held by an ssh-agent
+([Secretive](https://github.com/maxgoedjen/secretive): create the key with "Require authentication",
+copy its public key line into `step_up_keys`), or a FIDO `sk-ecdsa-sha2-nistp256@openssh.com` key,
+whose user-presence flag the broker checks. The CLI reaches the agent over its socket, so the darwin
+build stays `CGO_ENABLED=0`:
+
+```bash
+export SESAME_STEP_UP_AGENT=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh
+sesame mint sherpas-api --perm contents=write --break-glass     # Touch ID prompt
+```
+
+`SESAME_STEP_UP_AGENT` defaults to `SSH_AUTH_SOCK`; `SESAME_STEP_UP_KEY=SHA256:…` picks the key when
+the agent holds several P-256 keys. The broker cannot see Touch ID on a Secure Enclave key: it is the
+key's own access control, so pin only a key created to require it. Each break-glass grant's audit line
+carries `step_up` (the key's fingerprint). An operator without `break_glass` keeps its wildcards in
+`allow` for now; `sesame registry check` prints a `warning:` for each.
+
+## apt signing oracle
+
+The broker signs apt `Release` files with a custodied OpenPGP key (a `gpg-key` static secret) that
+the pipeline never receives. A client gets it with an `apt_sign` grant naming the key and the suites
+it may sign; the `Release` file's `Suite` and `Codename` (those present) must all be among them.
+
+```yaml
+      - apt_sign: { key: apt-signing-key, suites: [mimic] }
+```
+
+```bash
+sesame apt-sign apt-signing-key --release dists/mimic/Release \
+  --inrelease dists/mimic/InRelease --release-gpg dists/mimic/Release.gpg
+```
+
+It writes both files or neither: `InRelease` clearsigned and `Release.gpg` detached, both armored
+SHA-512 signatures that `gpgv` and `sqv` accept (`POST /v1/apt/sign {"key", "release": <base64>}` →
+`{"inrelease", "release_gpg", "fingerprint", "suite"}`). Consumers pin the public key and check the
+fingerprint. The audit line holds the suite and the SHA-256 of the signed `Release`.
+
+## Signed material
+
+With `MATERIAL_SIGNING_PUBLIC_KEY` set (PEM public key of KMS `alias/sesame-material-signing`), the
+broker loads `machine-credentials.yaml` and `handles.json` only with a valid signature in the
+`.sig` file next to each, which the SSM document writes:
+`{"v":1,"file":"<name>","sha256":"<hex>","signed_at":"<RFC 3339>","sig":"<base64 DER ECDSA>"}` over
+`sesame-material-v1\n<file>\n<sha256>\n<signed_at>\n`. It refuses a signature for another file,
+other bytes, older than the one in service (a rollback), more than 5 minutes ahead, or older than
+`MATERIAL_SIGNATURE_MAX_AGE` (default 192h): an invalid registry keeps the one in service (and the
+broker does not start on one), invalid handles leave no handle admitted. Unset, nothing is checked.
+Reload events carry `registry_signed_at` and `handles_signed_at`.
+
+## Limits and audit
+
+- The broker serves at most 256 connections at once, with read, write and idle timeouts.
+- Each client gets 20 credentials at once, then one every 2 s; over it, 429.
+- An AWS `duration_seconds` outside 900..the role's maximum is refused (400), never narrowed; 0 is the maximum.
+- GitHub's token is checked: one selected repository and exactly the requested permissions (plus
+  `metadata: read`), else 502.
+- An upstream error answers 502 with the request ID only; GitHub's or STS's message is in the audit
+  line. Every response carries `Sesame-Request-Id`, which is the audit line's `request_id`.
+- Audit lines carry `seq` (from 1 at each start) and `prev` (SHA-256 of the previous line): a gap or a
+  broken chain shows a dropped or altered line. Grant lines add `expires_at`, `token_sha256` (first 16
+  hex of the token's SHA-256), `assumed_role_id` and `duration_seconds`.
+- STS sessions are named `broker-<client>-<request ID prefix>`; with `AWS_SET_SOURCE_IDENTITY=true` the
+  source identity is the client (`:` → `.`), which needs `sts:SetSourceIdentity` in every `/sesame/`
+  trust policy first.
+- **A minted credential cannot be revoked by the broker.** It keeps no record of issued tokens.
+  Revoking a handle stops new grants only: a GitHub token lives until its `expires_at` (1 h), an STS
+  session until its duration ends, and a static secret until it is rotated.
 
 The broker serves the same API on port 80 and, when `TLS_DIR` is set, on port 443 with the
 `tls.crt` and `tls.key` found there: the Secret `sesame-tls` that cert-manager issues from Let's Encrypt
@@ -38,7 +129,13 @@ to `--target` (`sesame.nodes.sherpas.com:443`) in TLS, verified against the syst
 - a CI client holds a write permission on `sherpas-gitops`, `sherpas-infrastructure`,
   `sherpas-eks-gitops` or `sesame`. The one exception is the repository's own release client: the
   unsuffixed client named after it, with `handle_events: [tag]`, on that repository;
-- a pull-request client (`<repo>:pr`) holds a write permission, an AWS role or a non-read static.
+- a pull-request client (`<repo>:pr`) holds a write permission, an AWS role, a non-read static or an `apt_sign` grant;
+- an `owner` (of a client or a static secret) is not a GitHub login (`^[A-Za-z0-9](-?[A-Za-z0-9])*$`,
+  at most 39 characters): the SSM document uses it in a root shell;
+- an operator with `break_glass` holds a wildcard beyond read-only GitHub access in `allow`, or a
+  `break_glass` has no key, a key that is not P-256 (`ecdsa-sha2-nistp256`, `sk-ecdsa-sha2-nistp256@openssh.com`),
+  or a key another operator also lists;
+- an `apt_sign` grant names a static secret that is not of kind `gpg-key`, or a wildcard outside an operator.
 
 A repository can hold more than one handle: `<repo>:<role>` is a `ci-repo` client whose Woodpecker
 secret is `sesame_client_<role>` (`sesame:smoke` → `sesame_client_smoke`). Each reload logs
@@ -63,6 +160,8 @@ every image digest; the release tools in `scripts/install-release-tools.sh` are 
 
 `.woodpecker/release.yaml` signs both images and `sesame-darwin-arm64` with the KMS key
 `alias/sesame-release-signing` (AWS role `sesame-signer`, vended to the `sesame` client on tags only),
+pushes the images itself from kaniko's tarballs (no credential is written to the workspace), stamps
+the commit into both binaries (`sesame version --commit`) and the images' `org.opencontainers.image.revision`,
 and attaches a signed SPDX SBOM and SLSA v1 provenance to each (`scripts/attest-release.sh`). The
 public key is `cosign.pub`. Nothing is written to the public transparency log.
 
@@ -76,6 +175,18 @@ scripts/verify-release.sh darwin v<tag>
 
 It fails unless the signature verifies against `cosign.pub` and the signed provenance names
 `Les-Sherpas/sesame` at `refs/tags/<tag>`. The digests of a release are in its `IMAGES` asset.
+
+**Tags.** A release tag is annotated and signed by a release manager:
+
+```bash
+git tag -s v0.2.0 -m "sesame v0.2.0"     # gpg or ssh signing (git config gpg.format ssh)
+git push origin v0.2.0
+git tag -v v0.2.0                        # before pinning: the tag verifies and names the commit
+```
+
+The `v*` tag ruleset lets only organisation admins create tags; Git cannot make it require a
+signature from them (the bypass skips `required_signatures`), so `git tag -v` is checked by whoever
+pins a release, next to `scripts/verify-release.sh`.
 
 ## Web UI
 

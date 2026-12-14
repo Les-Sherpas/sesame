@@ -10,24 +10,38 @@ RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 
+# .git is not in the build context, so Go cannot stamp vcs.revision itself: the release
+# passes the commit (REVISION) and both binaries carry it (-X main.commit), as does each
+# image's org.opencontainers.image.revision label.
 FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
 ARG VERSION=dev
+ARG REVISION=unknown
+ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web /src/internal/ui/dist ./internal/ui/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/sesame-broker ./cmd/sesame-broker \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/sesame ./cmd/sesame
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${REVISION}" -o /out/sesame-broker ./cmd/sesame-broker \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${REVISION}" -o /out/sesame ./cmd/sesame
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS broker
+# static-debian13: static-debian12 is deprecated and no longer updated (CA bundle, tzdata).
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS broker
+ARG REVISION=unknown
+LABEL org.opencontainers.image.source=https://github.com/Les-Sherpas/sesame org.opencontainers.image.revision=${REVISION}
 COPY --from=build /out/sesame-broker /sesame-broker
 USER 65532:65532
 ENTRYPOINT ["/sesame-broker"]
 
-# busybox, not distroless: a Woodpecker step runs `commands` through a shell.
+# busybox, not distroless: a Woodpecker step runs `commands` through a shell. No USER: a
+# Woodpecker step cannot choose its user and writes to the root-owned workspace (the
+# release copies the binary there), so the image keeps root and the one long-lived
+# container, `sesame proxy` on the CI hosts, runs as 65532 with every capability dropped
+# and a read-only root (sherpas-infrastructure docs/woodpecker-linux-agents/sesame-proxy-compose.yml).
 FROM busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec AS sesame
 # busybox ships no CA roots: `sesame proxy` verifies the broker's Let's Encrypt
 # certificate, and `sesame` the default https URL, against this bundle.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ARG REVISION=unknown
+LABEL org.opencontainers.image.source=https://github.com/Les-Sherpas/sesame org.opencontainers.image.revision=${REVISION}
 COPY --from=build /out/sesame /usr/local/bin/sesame

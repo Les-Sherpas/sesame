@@ -1,0 +1,113 @@
+{
+  "generated_at": "2027-06-15T09:30:00Z",
+  "snapshot": "9f86d081884c",
+  "app_key_loaded": true,
+  "aws_key_loaded": true,
+  "app_permissions": {
+    "actions": "read",
+    "checks": "read",
+    "contents": "write",
+    "issues": "write",
+    "metadata": "read",
+    "pull_requests": "write",
+    "statuses": "write"
+  },
+  "clients": [
+    {
+      "name": "mimic",
+      "kind": "ci-repo",
+      "handle_events": [
+        "tag"
+      ],
+      "handle_loaded": true,
+      "allow": [
+        {
+          "type": "apt_sign",
+          "name": "apt-signing-key",
+          "suites": [
+            "mimic"
+          ]
+        },
+        {
+          "type": "aws",
+          "role": "apt-publisher"
+        }
+      ]
+    },
+    {
+      "name": "loup",
+      "kind": "operator",
+      "headscale_login": "loup",
+      "node_keys": [
+        "nodekey:41a2aef0edb2533d56636dd40a3d2c1f8c5f52eb9f98d68d5a09e25f28dc3122"
+      ],
+      "step_up_keys": [
+        "SHA256:4Fd3bwAMeDippXQWBFd6Da+MPQl5Fa4AeaEzrPNYrZk"
+      ],
+      "allow": [
+        {
+          "type": "github",
+          "repo": "*",
+          "permissions": {
+            "contents": "read"
+          }
+        },
+        {
+          "type": "aws",
+          "role": "apt-publisher"
+        },
+        {
+          "type": "github",
+          "repo": "*",
+          "permissions": {
+            "contents": "write"
+          },
+          "break_glass": true
+        },
+        {
+          "type": "aws",
+          "role": "*",
+          "break_glass": true
+        },
+        {
+          "type": "static",
+          "name": "*",
+          "break_glass": true
+        }
+      ]
+    }
+  ],
+  "static_secrets": [
+    {
+      "name": "apt-signing-key",
+      "kind": "gpg-key",
+      "scopes": [],
+      "owner": "loup-peluso",
+      "rotate_by": "2027-12-01",
+      "breached": false,
+      "loaded": false
+    },
+    {
+      "name": "github-packages-read",
+      "kind": "github-pat-classic",
+      "scopes": [
+        "read:packages"
+      ],
+      "owner": "loup-peluso",
+      "rotate_by": "2027-12-01",
+      "breached": false,
+      "loaded": true
+    }
+  ],
+  "aws_roles": [
+    {
+      "name": "apt-publisher",
+      "max_session_seconds": 1800
+    },
+    {
+      "name": "ecr-push",
+      "max_session_seconds": 3600
+    }
+  ],
+  "registered": []
+}

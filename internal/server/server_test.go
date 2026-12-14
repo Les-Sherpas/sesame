@@ -59,20 +59,28 @@ func (f fakeWhoIs) WhoIs(_ context.Context, addr string) (*apitype.WhoIsResponse
 type fakeGitHub struct {
 	repo  string
 	perms map[string]string
+	err   error
 }
 
 func (f *fakeGitHub) Mint(_ context.Context, _ *rsa.PrivateKey, repo string, perms map[string]string) (*github.Token, error) {
 	f.repo, f.perms = repo, perms
+	if f.err != nil {
+		return nil, f.err
+	}
 	return &github.Token{Token: "ghs_SECRET", ExpiresAt: time.Now().Add(time.Hour), Permissions: perms}, nil
 }
 
 type fakeAWS struct {
 	role    string
 	seconds int32
+	err     error
 }
 
-func (f *fakeAWS) Assume(_ context.Context, _ material.AWSKey, role registry.AWSRole, _ string, seconds int32) (*awssts.Creds, error) {
+func (f *fakeAWS) Assume(_ context.Context, _ material.AWSKey, role registry.AWSRole, _ string, seconds int32, _ string) (*awssts.Creds, error) {
 	f.role, f.seconds = role.Name, seconds
+	if f.err != nil {
+		return nil, f.err
+	}
 	return &awssts.Creds{AccessKeyID: "ASIAX", SecretAccessKey: "AWS_SECRET", SessionToken: "t", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 

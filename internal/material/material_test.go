@@ -56,7 +56,7 @@ func TestLoadFull(t *testing.T) {
 	write(t, runtime, "static.macos-signing-p12", "cDEy")
 	write(t, runtime, "static.github-packages-read", Placeholder)
 	write(t, runtime, "static-meta.json", `{"macos-signing-p12":"2026-12-12T10:00:00Z"}`)
-	s, err := Load(policy, runtime)
+	s, err := Options{}.Load(policy, runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestLoadFull(t *testing.T) {
 
 func TestLoadEmptyRuntimeIsUnconfigured(t *testing.T) {
 	policy, runtime := dirs(t)
-	s, err := Load(policy, runtime)
+	s, err := Options{}.Load(policy, runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestLoadRejects(t *testing.T) {
 			for f, c := range files {
 				write(t, runtime, f, c)
 			}
-			if _, err := Load(policy, runtime); err == nil {
+			if _, err := (Options{}).Load(policy, runtime); err == nil {
 				t.Fatal("Load accepted invalid material")
 			}
 		})
@@ -112,7 +112,7 @@ func TestLoadSkipsHandleOfUnknownClient(t *testing.T) {
 	// just removed from the registry can still have a handle for one reload.
 	policy, runtime := dirs(t)
 	write(t, runtime, "handles.json", `{"`+HashHandle("x")+`":"ghost","`+HashHandle("bh_omp")+`":"oh-my-pi"}`)
-	s, err := Load(policy, runtime)
+	s, err := Options{}.Load(policy, runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestKubernetesMountLayout(t *testing.T) {
 	if err := os.Symlink(filepath.Join("..data", "aws.json"), filepath.Join(runtime, "aws.json")); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Load(policy, runtime)
+	s, err := Options{}.Load(policy, runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestKubernetesMountLayout(t *testing.T) {
 
 func TestWatchReloadsAndRefusesEveryHandleOnABadHandlesFile(t *testing.T) {
 	policy, runtime := dirs(t)
-	first, err := Load(policy, runtime)
+	first, err := Options{}.Load(policy, runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestWatchReloadsAndRefusesEveryHandleOnABadHandlesFile(t *testing.T) {
 		default:
 		}
 	}
-	go Watch(ctx, policy, runtime, 10*time.Millisecond, &store, func(s *Snapshot, err error) {
+	go Options{}.Watch(ctx, policy, runtime, 10*time.Millisecond, &store, func(s *Snapshot, err error) {
 		if err != nil {
 			send("error")
 			return
@@ -204,12 +204,12 @@ func TestReloadWithoutPreviousSnapshot(t *testing.T) {
 	policy, runtime := dirs(t)
 	write(t, runtime, "app.pem", "not a PEM block\n")
 	write(t, runtime, "handles.json", `{"`+HashHandle("bh_omp")+`":"oh-my-pi"}`)
-	s, err := Reload(nil, policy, runtime)
+	s, err := Options{}.Reload(nil, policy, runtime)
 	if err == nil || s == nil || s.AppKey != nil || s.Handles[HashHandle("bh_omp")] != "oh-my-pi" {
-		t.Fatalf("Reload(nil) = %+v, %v: want the handles, no App key and the error", s, err)
+		t.Fatalf("Options{}.Reload(nil) = %+v, %v: want the handles, no App key and the error", s, err)
 	}
 	write(t, policy, RegistryFile, "clients: [ { name: x, kind: robot } ]\n")
-	if s, err := Reload(nil, policy, runtime); s != nil || err == nil {
+	if s, err := (Options{}).Reload(nil, policy, runtime); s != nil || err == nil {
 		t.Fatal("with no registry to serve, Reload must return no snapshot")
 	}
 }
@@ -222,7 +222,7 @@ func TestReloadReportsTheSHA256OfTheRegistryInService(t *testing.T) {
 	}
 	sum := sha256.Sum256(reg)
 	want := hex.EncodeToString(sum[:])
-	s, err := Load(policy, runtime)
+	s, err := Options{}.Load(policy, runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,14 +231,14 @@ func TestReloadReportsTheSHA256OfTheRegistryInService(t *testing.T) {
 	}
 	// A registry that does not parse leaves the previous one in service, and its hash.
 	write(t, policy, RegistryFile, "clients: [ { name: x, kind: robot } ]\n")
-	next, err := Reload(s, policy, runtime)
+	next, err := Options{}.Reload(s, policy, runtime)
 	if err == nil || next.RegistrySHA256 != want {
 		t.Fatalf("broken registry: sha256 = %q, err %v; want the previous %q", next.RegistrySHA256, err, want)
 	}
 	// A changed registry that parses is reported by its own hash.
 	changed := append(reg, []byte("# reviewed change\n")...)
 	write(t, policy, RegistryFile, string(changed))
-	next, err = Reload(s, policy, runtime)
+	next, err = Options{}.Reload(s, policy, runtime)
 	sum = sha256.Sum256(changed)
 	if err != nil || next.RegistrySHA256 != hex.EncodeToString(sum[:]) {
 		t.Fatalf("changed registry: sha256 = %q, err %v", next.RegistrySHA256, err)
@@ -262,7 +262,7 @@ func firstReport(t *testing.T, policy, runtime string, good *Snapshot) (*Store, 
 	errs := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go Watch(ctx, policy, runtime, 10*time.Millisecond, &store, func(_ *Snapshot, err error) {
+	go Options{}.Watch(ctx, policy, runtime, 10*time.Millisecond, &store, func(_ *Snapshot, err error) {
 		select {
 		case errs <- err:
 		default:
@@ -297,7 +297,7 @@ func TestRevocationAppliesDespiteUnrelatedLoadError(t *testing.T) {
 			write(t, runtime, "aws.json", `{"access_key_id":"AKIAX","secret_access_key":"s"}`)
 			write(t, runtime, "static-meta.json", `{"macos-signing-p12":"2026-12-12T10:00:00Z"}`)
 			write(t, runtime, "handles.json", `{"`+leaked+`":"oh-my-pi","`+HashHandle("bh_pr")+`":"sherpas-api:pr"}`)
-			good, err := Load(policy, runtime)
+			good, err := Options{}.Load(policy, runtime)
 			if err != nil {
 				t.Fatal(err)
 			}
