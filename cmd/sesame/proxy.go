@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,7 +18,8 @@ import (
 
 // cmdProxy joins the tailnet as this CI node (tag:woodpecker, from the preauth key) and
 // forwards a local port to the broker, so CI steps reach it with SESAME_URL and no
-// tailscaled, routes or iptables on the host (plan-level decision 1).
+// tailscaled, routes or iptables on the host (plan-level decision 1). The local side
+// stays plain HTTP; the tailnet side is TLS to the broker's port 443 unless --plain.
 func cmdProxy(ctx context.Context, args []string, stderr io.Writer) error {
 	f := flag.NewFlagSet("proxy", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -26,7 +29,8 @@ func cmdProxy(ctx context.Context, args []string, stderr io.Writer) error {
 	stateDir := f.String("state-dir", "", "tsnet state directory; empty = a temporary one")
 	ephemeral := f.Bool("ephemeral", false, "register an ephemeral node")
 	listen := f.String("listen", "127.0.0.1:1055", "local address CI steps use as SESAME_URL")
-	target := f.String("target", "sesame:80", "the broker on the tailnet")
+	target := f.String("target", "sesame.nodes.sherpas.com:443", "the broker on the tailnet")
+	plain := f.Bool("plain", false, "speak plain TCP to --target (the broker's port 80) instead of TLS")
 	control := f.String("control-url", "https://headscale.sherpas.com", "Headscale")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -55,6 +59,10 @@ func cmdProxy(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	ts := &tsnet.Server{Dir: dir, Hostname: *hostname, ControlURL: *control, AuthKey: key, Ephemeral: *ephemeral, Logf: func(string, ...any) {}}
 	defer ts.Close()
+	dial, err := upstream(ts.Dial, *target, *plain, nil)
+	if err != nil {
+		return err
+	}
 	if _, err := ts.Up(ctx); err != nil {
 		return fmt.Errorf("tailnet: %w", err)
 	}
@@ -68,8 +76,37 @@ func cmdProxy(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	go func() { <-ctx.Done(); ln.Close() }()
-	fmt.Fprintf(stderr, "sesame proxy: %s -> %s over the tailnet as %s\n", *listen, *target, *hostname)
-	return serveProxy(ctx, ln, func(ctx context.Context) (net.Conn, error) { return ts.Dial(ctx, "tcp", *target) }, stderr)
+	mode := "tls"
+	if *plain {
+		mode = "plain"
+	}
+	fmt.Fprintf(stderr, "sesame proxy: %s -> %s (%s) over the tailnet as %s\n", *listen, *target, mode, *hostname)
+	return serveProxy(ctx, ln, dial, stderr)
+}
+
+// upstream dials target through dial, then, unless plain, completes a TLS handshake
+// verifying the certificate for target's host against roots (nil: the system's).
+func upstream(dial func(ctx context.Context, network, address string) (net.Conn, error), target string, plain bool, roots *x509.CertPool) (func(context.Context) (net.Conn, error), error) {
+	if plain {
+		return func(ctx context.Context) (net.Conn, error) { return dial(ctx, "tcp", target) }, nil
+	}
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		return nil, fmt.Errorf("--target: %w", err)
+	}
+	cfg := &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12}
+	return func(ctx context.Context) (net.Conn, error) {
+		c, err := dial(ctx, "tcp", target)
+		if err != nil {
+			return nil, err
+		}
+		tc := tls.Client(c, cfg)
+		if err := tc.HandshakeContext(ctx); err != nil {
+			c.Close()
+			return nil, err
+		}
+		return tc, nil
+	}, nil
 }
 
 // serveProxy forwards every accepted connection to a fresh upstream connection until

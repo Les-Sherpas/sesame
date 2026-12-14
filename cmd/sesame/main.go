@@ -25,7 +25,7 @@ const usage = `usage:
   sesame admin handle issue|revoke <client> [--registry path]
   sesame admin material set <slot> [--registry path]     (value on stdin)
   sesame admin reload
-  sesame proxy --hostname name [--authkey-file f] [--consume-authkey] [--ephemeral] [--state-dir d] [--listen addr]
+  sesame proxy --hostname name [--authkey-file f] [--consume-authkey] [--ephemeral] [--state-dir d] [--listen addr] [--target host:port [--plain]]
   sesame version`
 
 func main() {
