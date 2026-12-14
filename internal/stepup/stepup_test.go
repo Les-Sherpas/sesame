@@ -52,7 +52,7 @@ func (s skSigner) Sign(msg []byte) (*ssh.Signature, error) {
 	return &ssh.Signature{
 		Format: ssh.KeyAlgoSKECDSA256,
 		Blob:   ssh.Marshal(struct{ R, S *big.Int }{r, sv}),
-		Rest:   ssh.Marshal(struct {
+		Rest: ssh.Marshal(struct {
 			Flags   byte
 			Counter uint32
 		}{s.flags, 1}),

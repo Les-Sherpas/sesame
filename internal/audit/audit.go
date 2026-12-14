@@ -16,7 +16,8 @@ import (
 	"time"
 )
 
-// Event values: grant, deny, error, whoami, reload, reload_failed, rotate_by_breach, heartbeat.
+// Event values: grant, deny, error, whoami, reload, reload_failed, tls_reload,
+// tls_reload_failed, rotate_by_breach, heartbeat.
 type Event struct {
 	Time    time.Time `json:"ts"`
 	Seq     uint64    `json:"seq"`
@@ -44,7 +45,8 @@ type Event struct {
 	AssumedRoleID   string     `json:"assumed_role_id,omitempty"`
 	DurationSeconds int32      `json:"duration_seconds,omitempty"`
 	// Digest, RegistrySHA256, Handles and the signing times describe the snapshot a
-	// reload put in service; Version and Commit the broker that started.
+	// reload put in service; for tls_reload, Digest is the SHA-256 of the certificate's
+	// DER. Version and Commit name the broker that started.
 	Digest           string     `json:"digest,omitempty"`
 	RegistrySHA256   string     `json:"registry_sha256,omitempty"`
 	Handles          *int       `json:"handles,omitempty"`
