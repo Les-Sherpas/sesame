@@ -284,10 +284,12 @@ func run() error {
 	// One client for STS and the issuers' key sets: a redirect would send the request to
 	// a host the broker did not check.
 	outbound := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// Each signed STS request and each key set fetch is an outbound call an unauthenticated
+	// caller triggers: global buckets bound them before anyone is authenticated.
 	api.Workload = &workload.Verifier{
-		Audience: audience, Now: time.Now, Started: time.Now(), STS: outbound,
-		JWKS: &workload.RemoteKeys{HTTP: outbound, Now: time.Now, OnError: func(uri string, err error) {
-			log.Log(audit.Event{Event: "error", Engine: "jwks", Target: uri, Reason: err.Error()})
+		Audience: audience, Now: time.Now, Started: time.Now(), STS: outbound, STSLimit: workload.DefaultSTSLimit(),
+		JWKS: &workload.RemoteKeys{HTTP: outbound, Now: time.Now, Limit: workload.DefaultJWKSLimit(), OnError: func(uri string, err error) {
+			log.Log(audit.Event{Event: "error", Listener: server.PublicListener, Engine: "jwks", Target: uri, Reason: err.Error()})
 		}},
 	}
 	go func() {

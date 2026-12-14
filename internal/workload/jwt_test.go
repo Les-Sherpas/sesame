@@ -159,17 +159,23 @@ func TestIssuerTokens(t *testing.T) {
 		{"ES256 under an RSA kid", sign(t, jwt.SigningMethodES256, f.ec, "k1", k3s(nil)), "", 401},
 		{"unregistered issuer", rs(k3s(func(c jwt.MapClaims) { c["iss"] = "https://evil.example" })), "", 401},
 		{"not a JWT", "abc", "", 401},
-		{"other subject", rs(k3s(func(c jwt.MapClaims) { c["sub"] = "system:serviceaccount:x:y" })), "", 403},
-		{"claim mismatch", rs(ci(func(c jwt.MapClaims) { c["repository_owner_id"] = "1" })), "", 403},
-		{"claim missing", rs(ci(func(c jwt.MapClaims) { delete(c, "repository_owner_id") })), "", 403},
-		{"claim not a string", rs(ci(func(c jwt.MapClaims) { c["repository_owner_id"] = 80389571 })), "", 403},
+		{"other subject", rs(k3s(func(c jwt.MapClaims) { c["sub"] = "system:serviceaccount:x:y" })), "", 401},
+		{"claim mismatch", rs(ci(func(c jwt.MapClaims) { c["repository_owner_id"] = "1" })), "", 401},
+		{"claim missing", rs(ci(func(c jwt.MapClaims) { delete(c, "repository_owner_id") })), "", 401},
+		{"claim not a string", rs(ci(func(c jwt.MapClaims) { c["repository_owner_id"] = 80389571 })), "", 401},
 	}
+	unclaimed := map[string]bool{"other subject": true, "claim mismatch": true, "claim missing": true, "claim not a string": true}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c, id, err := f.resolve("Bearer " + tc.token)
 			if tc.status != 0 {
 				if status(err) != tc.status {
 					t.Fatalf("err = %v, want status %d", err, tc.status)
+				}
+				// A valid token no workload claims is refused like an invalid one; only
+				// the reason, which goes to the audit log, tells them apart.
+				if unclaimed[tc.name] != strings.Contains(err.Error(), "no workload federates") {
+					t.Fatalf("err = %v, unclaimed %v", err, unclaimed[tc.name])
 				}
 				return
 			}

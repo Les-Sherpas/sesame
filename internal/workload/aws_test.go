@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 // fakeSTS answers GetCallerIdentity with arn, or with status when it is set.
@@ -122,8 +124,24 @@ func TestAWSProof(t *testing.T) {
 		t.Fatalf("STS refusal: err = %v, want 401 naming the STS error", err)
 	}
 	sts.status, sts.arn = 0, "arn:aws:sts::226016658082:assumed-role/other-role/s"
-	if _, id, err := f.resolve(encode(f.signed(nil))); status(err) != 403 || id.Subject != sts.arn {
-		t.Fatalf("unknown role: %+v, %v, want 403", id, err)
+	if _, id, err := f.resolve(encode(f.signed(nil))); status(err) != 401 || id.Subject != sts.arn || !strings.Contains(err.Error(), "no workload federates") {
+		t.Fatalf("unknown role: %+v, %v, want 401", id, err)
+	}
+}
+
+// Over the global limit, a well-formed signed request is refused before it is sent: an
+// internet caller cannot make the broker call STS at will.
+func TestAWSProofLimitRefusesWithoutCallingSTS(t *testing.T) {
+	f := newFixture(t)
+	sts := &fakeSTS{arn: "arn:aws:sts::226016658082:assumed-role/report-lambda/1700000000"}
+	f.v.STS = &http.Client{Transport: sts}
+	f.v.STSLimit = rate.NewLimiter(0, 1)
+	if c, _, err := f.resolve(encode(f.signed(nil))); err != nil || c.Name != "report-lambda" || sts.calls != 1 {
+		t.Fatalf("within the limit: %v, %v, calls %d", c, err, sts.calls)
+	}
+	_, _, err := f.resolve(encode(f.signed(nil)))
+	if status(err) != 401 || !strings.Contains(err.Error(), "rate limited") || sts.calls != 1 {
+		t.Fatalf("over the limit: %v, calls %d", err, sts.calls)
 	}
 }
 

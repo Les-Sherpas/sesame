@@ -129,32 +129,73 @@ func TestPublicVendsToAWorkload(t *testing.T) {
 	}
 }
 
+// auditLines parses the audit lines logged since the buffer was last reset.
+func auditLines(t *testing.T, logs *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("%v in %q", err, l)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// Every refusal the verifier makes answers the same 401 body; why is in the audit line
+// only. A valid token no workload claims is refused alike, so it learns no workload
+// name. After authentication, a refusal names what the workload itself asked for.
 func TestPublicRefusals(t *testing.T) {
 	f := setupPublic(t)
+	const generic = `{"error":"unauthorized"}` + "\n"
 	cases := []struct {
 		name, method, path, auth string
 		status                   int
+		body, reason             string
 	}{
-		{"a CI handle", "GET", "/v1/secret/github-packages-read", "Bearer bh_omp", 401},
-		{"no proof", "GET", "/v1/secret/github-packages-read", "", 401},
-		{"unfederated subject", "GET", "/v1/secret/github-packages-read", f.saToken(t, "system:serviceaccount:default:default"), 403},
-		{"no grant", "GET", "/v1/secret/github-packages-read", f.assertion(t, "j1"), 403},
-		{"github token without grant", "POST", "/v1/github/token", f.saToken(t, updaterSA), 400},
-		{"the registry view", "GET", "/v1/registry", f.saToken(t, updaterSA), 404},
-		{"the UI", "GET", "/ui/", "", 404},
-		{"the root", "GET", "/", "", 404},
+		{"a CI handle", "GET", "/v1/secret/github-packages-read", "Bearer bh_omp", 401, generic, "malformed token"},
+		{"no proof", "GET", "/v1/secret/github-packages-read", "", 401, generic, "present a workload proof"},
+		{"unknown issuer", "GET", "/v1/secret/github-packages-read", "Bearer " + jwtWithIss(t, "mac-build-2"), 401, generic, "neither a registered issuer nor a workload with a key"},
+		{"unfederated subject", "GET", "/v1/secret/github-packages-read", f.saToken(t, "system:serviceaccount:default:default"), 401, generic, "no workload federates subject"},
+		{"a bad signed request", "POST", "/v1/aws/creds", workload.AWSScheme + " !!!", 401, generic, "not base64url"},
+		{"no grant", "GET", "/v1/secret/github-packages-read", f.assertion(t, "j1"), 403, "", "mac-build"},
+		{"github token without grant", "POST", "/v1/github/token", f.saToken(t, updaterSA), 400, "", "bad request"},
+		{"the registry view", "GET", "/v1/registry", f.saToken(t, updaterSA), 404, "", "Not Found"},
+		{"the UI", "GET", "/ui/", "", 404, "", "Not Found"},
+		{"the root", "GET", "/", "", 404, "", "Not Found"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			f.logs.Reset()
 			rec := publicDo(f.s, tc.method, tc.path, tc.auth)
 			if rec.Code != tc.status || rec.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("%d %s, want %d with no-store", rec.Code, rec.Body, tc.status)
 			}
+			if tc.body != "" && rec.Body.String() != tc.body {
+				t.Fatalf("body %q, want %q", rec.Body, tc.body)
+			}
+			lines := auditLines(t, f.logs)
+			if len(lines) != 1 {
+				t.Fatalf("audit lines = %d, want one per request: %s", len(lines), f.logs)
+			}
+			reason, _ := lines[0]["reason"].(string)
+			if !strings.Contains(reason, tc.reason) || lines[0]["status"] != float64(tc.status) || lines[0]["listener"] != "public" {
+				t.Fatalf("audit = %v, want reason %q, status %d, listener public", lines[0], tc.reason, tc.status)
+			}
 		})
 	}
-	if n := strings.Count(f.logs.String(), "\n"); n != len(cases) {
-		t.Fatalf("audit lines = %d, want one per request: %s", n, f.logs)
+}
+
+// jwtWithIss is an unsigned-looking token whose iss names no issuer: the verifier reads
+// iss before any signature, so the signature need not verify.
+func jwtWithIss(t *testing.T, iss string) string {
+	t.Helper()
+	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": iss}).SignedString([]byte("k"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	return s
 }
 
 func TestPublicWhoami(t *testing.T) {
@@ -164,13 +205,39 @@ func TestPublicWhoami(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if out["client"] != "mac-build" || out["auth"] != "assertion" || out["subject"] != "mac-build" || out["denied"] != "" {
+	if out["client"] != "mac-build" || out["auth"] != "assertion" || out["subject"] != "mac-build" {
 		t.Fatalf("whoami = %v", out)
 	}
-	rec = publicDo(f.s, "GET", "/v1/whoami", "Bearer bh_omp")
-	out = nil
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 || out["denied"] == "" || out["client"] != "" {
-		t.Fatalf("denied whoami: %d %s", rec.Code, rec.Body)
+	f.logs.Reset()
+	rec = publicDo(f.s, "GET", "/v1/whoami", f.saToken(t, "system:serviceaccount:default:default"))
+	if rec.Code != 401 || rec.Body.String() != `{"error":"unauthorized"}`+"\n" {
+		t.Fatalf("refused whoami: %d %s", rec.Code, rec.Body)
+	}
+	line := auditLines(t, f.logs)[0]
+	if reason, _ := line["reason"].(string); line["event"] != "whoami" || line["status"] != float64(401) || !strings.Contains(reason, "no workload federates") {
+		t.Fatalf("refused whoami audit = %v", line)
+	}
+}
+
+// Every event of the public listener carries listener public; the tailnet's carry none.
+func TestAuditListener(t *testing.T) {
+	f := setupPublic(t)
+	publicDo(f.s, "GET", "/v1/secret/github-packages-read", f.saToken(t, updaterSA))
+	publicDo(f.s, "GET", "/v1/whoami", f.assertion(t, "j3"))
+	publicDo(f.s, "GET", "/v1/secret/github-packages-read", "")
+	publicDo(f.s, "GET", "/nope", "")
+	for _, l := range auditLines(t, f.logs) {
+		if l["listener"] != "public" {
+			t.Fatalf("public event without listener: %v", l)
+		}
+	}
+	f.logs.Reset()
+	do(f.s, "GET", "/v1/secret/github-packages-read", woodpecker, "bh_omp", "")
+	do(f.s, "GET", "/nope", woodpecker, "", "")
+	for _, l := range auditLines(t, f.logs) {
+		if _, ok := l["listener"]; ok {
+			t.Fatalf("tailnet event with a listener: %v", l)
+		}
 	}
 }
 

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/Les-Sherpas/sesame/internal/jwks"
 )
 
@@ -24,45 +26,91 @@ type RemoteKeys struct {
 	HTTP    *http.Client
 	Now     func() time.Time
 	OnError func(uri string, err error)
+	// Limit, when set, bounds the fetches of all uris together: a fetch is an outbound
+	// call an unauthenticated caller triggers with a token naming an unknown kid.
+	Limit *rate.Limiter
 
 	mu   sync.Mutex
 	sets map[string]*remoteSet
 }
+
+// DefaultJWKSLimit lets 5 fetches through at once, then one every 10 seconds.
+func DefaultJWKSLimit() *rate.Limiter { return rate.NewLimiter(rate.Every(10*time.Second), 5) }
 
 type remoteSet struct {
 	mu      sync.Mutex
 	keys    jwks.Set
 	fetched time.Time
 	tried   time.Time
+	// done is closed when the fetch in flight ends; nil when none is.
+	done chan struct{}
+}
+
+// holds reports whether the cached set has kid (any key when kid is empty).
+func (s *remoteSet) holds(kid string) bool {
+	if s.keys == nil {
+		return false
+	}
+	if kid == "" {
+		return true
+	}
+	_, ok := s.keys[kid]
+	return ok
 }
 
 // Keys returns the set at uri. The cached set serves while under an hour old and while
 // it holds kid (any key when kid is empty); otherwise the set is refetched, at most once
-// a minute per uri. A failed fetch keeps the cached set and is reported to OnError.
+// a minute per uri and within Limit. A failed fetch keeps the cached set and is reported
+// to OnError.
+//
+// One fetch per uri runs at a time, without the lock: the caller that starts it waits
+// for it, a caller whose kid the cached set holds is served at once, and any other
+// waits for the fetch in flight, which may bring its key.
 func (r *RemoteKeys) Keys(ctx context.Context, uri, kid string) (jwks.Set, error) {
 	s := r.set(uri)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := r.Now()
-	known := s.keys != nil
-	if kid != "" {
-		_, known = s.keys[kid]
-	}
-	if (!known || now.Sub(s.fetched) >= remoteTTL) && now.Sub(s.tried) >= refetchEvery {
-		s.tried = now
-		keys, err := r.fetch(context.WithoutCancel(ctx), uri)
-		if err != nil {
-			if r.OnError != nil {
-				r.OnError(uri, err)
-			}
-		} else {
-			s.keys, s.fetched = keys, now
+	if s.done == nil && (!s.holds(kid) || now.Sub(s.fetched) >= remoteTTL) && now.Sub(s.tried) >= refetchEvery {
+		if r.Limit == nil || r.Limit.Allow() {
+			r.refresh(ctx, uri, s, now)
+		} else if !s.holds(kid) {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("rate limited: key set fetches over the global limit, %s not fetched", uri)
 		}
 	}
-	if s.keys == nil {
+	for s.done != nil && !s.holds(kid) {
+		done := s.done
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		s.mu.Lock()
+	}
+	keys := s.keys
+	s.mu.Unlock()
+	if keys == nil {
 		return nil, fmt.Errorf("no key set from %s yet", uri)
 	}
-	return s.keys, nil
+	return keys, nil
+}
+
+// refresh fetches the set at uri into s. It is called and returns with s.mu held, and
+// releases it during the fetch.
+func (r *RemoteKeys) refresh(ctx context.Context, uri string, s *remoteSet, now time.Time) {
+	s.tried, s.done = now, make(chan struct{})
+	s.mu.Unlock()
+	keys, err := r.fetch(context.WithoutCancel(ctx), uri)
+	if err != nil && r.OnError != nil {
+		r.OnError(uri, err)
+	}
+	s.mu.Lock()
+	if err == nil {
+		s.keys, s.fetched = keys, now
+	}
+	close(s.done)
+	s.done = nil
 }
 
 func (r *RemoteKeys) set(uri string) *remoteSet {
