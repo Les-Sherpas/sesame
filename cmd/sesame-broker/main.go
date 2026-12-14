@@ -22,6 +22,7 @@ import (
 	"github.com/Les-Sherpas/sesame/internal/github"
 	"github.com/Les-Sherpas/sesame/internal/material"
 	"github.com/Les-Sherpas/sesame/internal/server"
+	"github.com/Les-Sherpas/sesame/internal/ui"
 )
 
 func main() {
@@ -103,6 +104,8 @@ func run() error {
 		WhoIs: lc,
 		Owner: owner,
 		Audit: log,
+		Now:   time.Now,
+		UI:    ui.Handler(ui.Dist()),
 		GitHub: &github.Minter{
 			BaseURL: "https://api.github.com", Owner: owner, AppID: appID,
 			HTTP: &http.Client{Timeout: 20 * time.Second}, Now: time.Now,

@@ -1,0 +1,4 @@
+pnpm-lock.yaml
+coverage
+# Written by the Go golden tests (go test ./internal/server -run Golden -update).
+src/api/fixtures

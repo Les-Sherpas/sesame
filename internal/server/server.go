@@ -34,17 +34,24 @@ type Server struct {
 	AWS    AWSVendor
 	Audit  *audit.Logger
 	Owner  string
+	Now    func() time.Time
+	// UI serves the read-only web interface under /ui/ (internal/ui).
+	UI http.Handler
 }
 
-// Handler serves the four routes. The wrapper sets Cache-Control: no-store on every
-// response, including the 404 and 405 that ServeMux writes itself, and audits
-// those too: every request leaves one audit line.
+// Handler serves the API routes and the web UI. The wrapper sets Cache-Control:
+// no-store on every response (the UI handler relaxes it for its hashed assets),
+// including the 404 and 405 that ServeMux writes itself, and audits those too: every
+// request to an unknown route leaves one audit line.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/github/token", s.githubToken)
 	mux.HandleFunc("POST /v1/aws/creds", s.awsCreds)
 	mux.HandleFunc("GET /v1/secret/{name}", s.secret)
 	mux.HandleFunc("GET /v1/whoami", s.whoami)
+	mux.HandleFunc("GET /v1/registry", s.registryView)
+	mux.Handle("GET /ui/", s.UI)
+	mux.Handle("GET /{$}", http.RedirectHandler("/ui/", http.StatusFound))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if _, pattern := mux.Handler(r); pattern != "" {

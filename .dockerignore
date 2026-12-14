@@ -2,3 +2,6 @@
 .woodpecker
 dist
 .sesame
+web/node_modules
+web/coverage
+internal/ui/dist

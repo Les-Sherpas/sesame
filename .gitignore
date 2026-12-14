@@ -1,1 +1,7 @@
+/dist/
 .sesame/
+# Vite builds the web UI into the broker's embed directory; only the placeholder is tracked.
+/internal/ui/dist/*
+!/internal/ui/dist/.gitkeep
+node_modules/
+/web/coverage/
