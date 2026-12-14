@@ -117,6 +117,16 @@ func TestWorkloadRejects(t *testing.T) {
 	}
 }
 
+// An apt_sign grant that is valid for an operator is refused to a workload: the public
+// listener has no apt signing route.
+func TestWorkloadRefusesAptSign(t *testing.T) {
+	_, err := Parse([]byte(issuersYAML(t) + p2base + `
+  - { name: w, kind: workload, federation: [ { oidc: { issuer: k3s, subject: s } } ], allow: [ { apt_sign: { key: apt-key, suites: [stable] } } ] }`))
+	if err == nil || !strings.Contains(err.Error(), "a workload signs nothing") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestIssuerRejects(t *testing.T) {
 	k, _ := rsa.GenerateKey(rand.Reader, 2048)
 	weak, _ := rsa.GenerateKey(rand.Reader, 1024)
