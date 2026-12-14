@@ -1,11 +1,16 @@
 // Command sesame-broker is the machine credential broker: a Headscale node (tsnet, tag:sesame)
-// serving the API of internal/server on port 80 of its tailnet address only.
+// serving the API of internal/server on its tailnet address only: port 80, and with
+// TLS_DIR set also port 443 with the certificate cert-manager writes there.
 package main
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -24,6 +29,7 @@ import (
 	"github.com/Les-Sherpas/sesame/internal/material"
 	"github.com/Les-Sherpas/sesame/internal/server"
 	"github.com/Les-Sherpas/sesame/internal/stepup"
+	"github.com/Les-Sherpas/sesame/internal/tlscert"
 	"github.com/Les-Sherpas/sesame/internal/ui"
 )
 
@@ -94,6 +100,42 @@ func reloadEvent(event, reason string, s *material.Snapshot) audit.Event {
 	return e
 }
 
+// tlsEvent names the certificate in service: the SHA-256 of its DER and when it expires.
+func tlsEvent(event, reason string, leaf *x509.Certificate) audit.Event {
+	e := audit.Event{Event: event, Reason: reason}
+	if leaf != nil {
+		sum := sha256.Sum256(leaf.Raw)
+		e.Digest = hex.EncodeToString(sum[:])
+		e.Reason += "; serving " + strings.Join(leaf.DNSNames, ",") + " until " + leaf.NotAfter.UTC().Format(time.RFC3339)
+	}
+	return e
+}
+
+// tlsListener terminates TLS in the broker itself: the server authorizes each request by
+// WhoIs on r.RemoteAddr, which a *tls.Conn takes from the tsnet connection beneath it,
+// whereas a proxy in front would hide the peer.
+func tlsListener(ln net.Listener, cert *tlscert.Cert) net.Listener {
+	return tls.NewListener(ln, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: cert.GetCertificate})
+}
+
+// serve runs hs on every listener until ctx ends or one of them fails, then shuts hs
+// down, letting in-flight requests finish for up to 10 s.
+func serve(ctx context.Context, hs *http.Server, lns ...net.Listener) error {
+	errs := make(chan error, len(lns))
+	for _, ln := range lns {
+		go func() { errs <- hs.Serve(netutil.LimitListener(ln, maxConns)) }()
+	}
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-errs:
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = hs.Shutdown(shutdown)
+	return err
+}
+
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -153,6 +195,28 @@ func run() error {
 	ln, err := ts.Listen("tcp", ":80")
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
+	}
+	lns := []net.Listener{ln}
+	if dir := os.Getenv("TLS_DIR"); dir != "" {
+		cert, err := tlscert.Load(dir)
+		if err != nil {
+			return fmt.Errorf("TLS_DIR: %w", err)
+		}
+		log.Log(tlsEvent("tls_reload", "start", cert.Leaf()))
+		// cert-manager renews 30 days ahead and kubelet re-projects within about 90 s;
+		// a failed reload keeps serving the last good pair.
+		go cert.Watch(ctx, 30*time.Second, func(leaf *x509.Certificate, err error) {
+			if err != nil {
+				log.Log(tlsEvent("tls_reload_failed", err.Error(), leaf))
+				return
+			}
+			log.Log(tlsEvent("tls_reload", "mounted files changed", leaf))
+		})
+		ln443, err := ts.Listen("tcp", ":443")
+		if err != nil {
+			return fmt.Errorf("listen: %w", err)
+		}
+		lns = append(lns, tlsListener(ln443, cert))
 	}
 	lc, err := ts.LocalClient()
 	if err != nil {
@@ -216,15 +280,5 @@ func run() error {
 		return st.Self.DNSName, st.BackendState, nil
 	})
 
-	hs := newHTTPServer(api.Handler())
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = hs.Shutdown(shutdown)
-	}()
-	if err := hs.Serve(netutil.LimitListener(ln, maxConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return serve(ctx, newHTTPServer(api.Handler()), lns...)
 }

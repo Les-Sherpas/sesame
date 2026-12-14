@@ -37,16 +37,16 @@ steps:
     settings:
       dry_run: true
       target: broker
-      build_args: VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}
-      extra_opts: --destination=ghcr.io/les-sherpas/sesame-broker:${CI_COMMIT_TAG} --tar-path=${CI_WORKSPACE}/dist/sesame-broker.tar
+      build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
+      extra_opts: "--destination=ghcr.io/les-sherpas/sesame-broker:${CI_COMMIT_TAG} --tar-path=${CI_WORKSPACE}/dist/sesame-broker.tar"
 
   - name: sesame image
     image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
     settings:
       dry_run: true
       target: sesame
-      build_args: VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}
-      extra_opts: --destination=ghcr.io/les-sherpas/sesame:${CI_COMMIT_TAG} --tar-path=${CI_WORKSPACE}/dist/sesame.tar
+      build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
+      extra_opts: "--destination=ghcr.io/les-sherpas/sesame:${CI_COMMIT_TAG} --tar-path=${CI_WORKSPACE}/dist/sesame.tar"
 
   - name: darwin binary
     image: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f

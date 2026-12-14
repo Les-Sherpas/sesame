@@ -20,8 +20,9 @@ import (
 
 // DefaultURL is the broker's fully qualified MagicDNS name (Headscale base_domain
 // nodes.sherpas.com). A single-label name would go through the network's search
-// domain whenever MagicDNS is off, and a hostile network could answer it.
-const DefaultURL = "http://sesame.nodes.sherpas.com"
+// domain whenever MagicDNS is off, and a hostile network could answer it. HTTPS: the
+// broker's port 443 serves a public Let's Encrypt certificate for this name.
+const DefaultURL = "https://sesame.nodes.sherpas.com"
 
 // The tailnet's address ranges: Tailscale's CGNAT IPv4 range and its IPv6 ULA prefix.
 var tailnetPrefixes = []netip.Prefix{
