@@ -1,4 +1,5 @@
-// Package server is the broker's HTTP API, served on its tailnet listener only.
+// Package server is the broker's HTTP API: Handler on its tailnet listener,
+// PublicHandler on its public listener.
 package server
 
 import (
@@ -26,6 +27,7 @@ import (
 	"github.com/Les-Sherpas/sesame/internal/material"
 	"github.com/Les-Sherpas/sesame/internal/registry"
 	"github.com/Les-Sherpas/sesame/internal/stepup"
+	"github.com/Les-Sherpas/sesame/internal/workload"
 )
 
 // RequestIDHeader carries the request's ID on every response; the audit line of the
@@ -61,6 +63,8 @@ type Server struct {
 	StepUp *stepup.Verifier
 	// Limits caps each client's credential requests (CODE-6).
 	Limits *RateLimits
+	// Workload authenticates the public listener's callers.
+	Workload *workload.Verifier
 }
 
 // RateLimits is a token bucket per client: Burst requests at once, then one every Every.
@@ -104,20 +108,43 @@ func requestID(r *http.Request) string {
 	return id
 }
 
-// Handler serves the API routes and the web UI. The wrapper sets Cache-Control:
-// no-store on every response (the UI handler relaxes it for its hashed assets),
-// including the 404 and 405 that ServeMux writes itself, and audits those too: every
-// request to an unknown route leaves one audit line.
+// authenticator names the caller and reads its body (at most limit bytes), or writes and
+// audits the refusal. The tailnet and the public listener differ only in theirs.
+type authenticator func(w http.ResponseWriter, r *http.Request, engine, target string, limit int64) (*call, bool)
+
+// Handler serves the tailnet listener: the vending routes, apt signing, whoami, the
+// registry and the web UI, for CI handles and operators.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/github/token", s.githubToken)
-	mux.HandleFunc("POST /v1/aws/creds", s.awsCreds)
-	mux.HandleFunc("GET /v1/secret/{name}", s.secret)
+	s.vend(mux, s.authenticate)
 	mux.HandleFunc("GET /v1/whoami", s.whoami)
 	mux.HandleFunc("GET /v1/registry", s.registryView)
 	mux.Handle("GET /ui/", s.UI)
 	mux.Handle("GET /{$}", http.RedirectHandler("/ui/", http.StatusFound))
 	mux.HandleFunc("POST /v1/apt/sign", s.aptSign)
+	return s.wrap(mux, false)
+}
+
+// PublicHandler serves the public listener: the vending routes and whoami, for workloads
+// only. Nothing an operator reads is routed here.
+func (s *Server) PublicHandler() http.Handler {
+	mux := http.NewServeMux()
+	s.vend(mux, s.authenticateWorkload)
+	mux.HandleFunc("GET /v1/whoami", s.workloadWhoami)
+	return s.wrap(mux, true)
+}
+
+func (s *Server) vend(mux *http.ServeMux, auth authenticator) {
+	mux.HandleFunc("POST /v1/github/token", func(w http.ResponseWriter, r *http.Request) { s.githubToken(w, r, auth) })
+	mux.HandleFunc("POST /v1/aws/creds", func(w http.ResponseWriter, r *http.Request) { s.awsCreds(w, r, auth) })
+	mux.HandleFunc("GET /v1/secret/{name}", func(w http.ResponseWriter, r *http.Request) { s.secret(w, r, auth) })
+}
+
+// wrap gives every request an ID and sets Cache-Control: no-store on every response
+// (the UI handler relaxes it for its hashed assets), including the 404 and 405 that
+// ServeMux writes itself, and audits those too: every request to an unknown route leaves
+// one audit line.
+func (s *Server) wrap(mux *http.ServeMux, public bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := newRequestID()
 		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
@@ -129,7 +156,12 @@ func (s *Server) Handler() http.Handler {
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		mux.ServeHTTP(rec, r)
-		s.Audit.Log(audit.Event{Event: "deny", Request: id, Peer: r.RemoteAddr, Engine: "route", Target: r.Method + " " + r.URL.Path, Status: rec.status, Reason: http.StatusText(rec.status)})
+		ev := audit.Event{Event: "deny", Request: id, Peer: r.RemoteAddr, Engine: "route", Target: r.Method + " " + r.URL.Path, Status: rec.status, Reason: http.StatusText(rec.status)}
+		if public {
+			ev.Target = clip(ev.Target)
+			ev.ForwardedFor = clip(r.Header.Get("X-Forwarded-For"))
+		}
+		s.Audit.Log(ev)
 	})
 }
 
@@ -168,17 +200,13 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, engine, ta
 	ev := audit.Event{Request: id, Peer: peer.Addr, Node: peer.Node, NodeKey: peer.NodeKey, Tags: peer.Tags, Login: peer.Login, Engine: engine, Target: target}
 	client, err := identity.Resolve(peer, r.Header.Get("Authorization"), snap)
 	if err != nil {
-		var d *identity.Denied
-		if !errors.As(err, &d) {
-			d = &identity.Denied{Status: http.StatusForbidden, Reason: err.Error()}
-		}
+		d := denied(err)
 		s.refuse(w, ev, d.Status, d.Reason)
 		return nil, false
 	}
 	ev.Client = client.Name
 	c := &call{snap: snap, client: client, event: ev}
-	if c.body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit)); err != nil {
-		s.refuse(w, c.event, http.StatusBadRequest, fmt.Sprintf("bad request: the body is unreadable or over %d bytes", limit))
+	if !s.readBody(w, r, c, limit) {
 		return nil, false
 	}
 	if stepup.Present(r.Header) {
@@ -192,6 +220,63 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, engine, ta
 			return nil, false
 		}
 		c.stepUp, c.event.StepUp = true, fp
+	}
+	return c, true
+}
+
+// readBody reads the call's body, at most limit bytes.
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request, c *call, limit int64) bool {
+	var err error
+	if c.body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit)); err != nil {
+		s.refuse(w, c.event, http.StatusBadRequest, fmt.Sprintf("bad request: the body is unreadable or over %d bytes", limit))
+		return false
+	}
+	return true
+}
+
+// denied returns the refusal err carries, a 403 for any other error.
+func denied(err error) *identity.Denied {
+	var d *identity.Denied
+	if !errors.As(err, &d) {
+		d = &identity.Denied{Status: http.StatusForbidden, Reason: err.Error()}
+	}
+	return d
+}
+
+func workloadEvent(r *http.Request, id workload.Identity) audit.Event {
+	return audit.Event{Request: requestID(r), Peer: r.RemoteAddr, ForwardedFor: clip(r.Header.Get("X-Forwarded-For")), Auth: id.Auth, Issuer: id.Issuer, Subject: id.Subject}
+}
+
+// clip cuts a value an internet caller chose to 256 bytes before it reaches the audit
+// log: the public listener allows 64 KiB of headers.
+func clip(s string) string {
+	const limit = 256
+	if len(s) > limit {
+		return s[:limit] + "…"
+	}
+	return s
+}
+
+// authenticateWorkload verifies a public caller's proof. A workload has no break-glass
+// entry, so a step-up header is refused rather than ignored.
+func (s *Server) authenticateWorkload(w http.ResponseWriter, r *http.Request, engine, target string, limit int64) (*call, bool) {
+	snap := s.Store.Get()
+	client, id, err := s.Workload.Resolve(r, snap)
+	ev := workloadEvent(r, id)
+	ev.Engine, ev.Target = engine, clip(target)
+	if err != nil {
+		d := denied(err)
+		s.refuse(w, ev, d.Status, d.Reason)
+		return nil, false
+	}
+	ev.Client = client.Name
+	c := &call{snap: snap, client: client, event: ev}
+	if !s.readBody(w, r, c, limit) {
+		return nil, false
+	}
+	if stepup.Present(r.Header) {
+		s.refuse(w, c.event, http.StatusForbidden, "a step-up is for an operator with a break_glass entry")
+		return nil, false
 	}
 	return c, true
 }
@@ -249,8 +334,8 @@ func (s *Server) decode(w http.ResponseWriter, c *call, v any) bool {
 	return true
 }
 
-func (s *Server) githubToken(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.authenticate(w, r, "github", "", maxBody)
+func (s *Server) githubToken(w http.ResponseWriter, r *http.Request, auth authenticator) {
+	c, ok := auth(w, r, "github", "", maxBody)
 	if !ok {
 		return
 	}
@@ -292,8 +377,8 @@ func (s *Server) githubToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) awsCreds(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.authenticate(w, r, "aws", "", maxBody)
+func (s *Server) awsCreds(w http.ResponseWriter, r *http.Request, auth authenticator) {
+	c, ok := auth(w, r, "aws", "", maxBody)
 	if !ok {
 		return
 	}
@@ -344,9 +429,9 @@ type secretResponse struct {
 	RotateBy  string     `json:"rotate_by"`
 }
 
-func (s *Server) secret(w http.ResponseWriter, r *http.Request) {
+func (s *Server) secret(w http.ResponseWriter, r *http.Request, auth authenticator) {
 	name := r.PathValue("name")
-	c, ok := s.authenticate(w, r, "static", name, maxBody)
+	c, ok := auth(w, r, "static", name, maxBody)
 	if !ok {
 		return
 	}
@@ -399,6 +484,28 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		out.Denied, ev.Reason = err.Error(), err.Error()
 	} else {
 		out.Client, ev.Client = c.Name, c.Name
+	}
+	s.Audit.Log(ev)
+	writeJSON(w, http.StatusOK, out)
+}
+
+type workloadWhoamiResponse struct {
+	workload.Identity
+	Client string `json:"client,omitempty"`
+	Denied string `json:"denied,omitempty"`
+}
+
+// workloadWhoami tells a public caller how its proof verifies, including why it would be
+// refused.
+func (s *Server) workloadWhoami(w http.ResponseWriter, r *http.Request) {
+	client, id, err := s.Workload.Resolve(r, s.Store.Get())
+	ev := workloadEvent(r, id)
+	ev.Event, ev.Engine, ev.Status = "whoami", "whoami", http.StatusOK
+	out := workloadWhoamiResponse{Identity: id}
+	if err != nil {
+		out.Denied, ev.Reason = err.Error(), err.Error()
+	} else {
+		out.Client, ev.Client = client.Name, client.Name
 	}
 	s.Audit.Log(ev)
 	writeJSON(w, http.StatusOK, out)

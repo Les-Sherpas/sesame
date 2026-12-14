@@ -100,6 +100,11 @@ func TestRegistryView(t *testing.T) {
 	if c := byName["loup"]; c.HandleLoaded != nil || c.HandleEvents != nil || c.HeadscaleLogin != "loup" {
 		t.Errorf("operator: %+v", c)
 	}
+	// A workload has no handle: its identities are what the UI shows.
+	if c := byName["deploy-bot"]; c.Kind != "workload" || c.HandleLoaded != nil || c.HandleEvents != nil || len(c.Federation) != 3 ||
+		c.Federation[0].Type != "oidc" || c.Federation[1].Type != "aws" || c.Federation[2].Type != "key" {
+		t.Errorf("workload: %+v", c)
+	}
 	// Now is 2027-06-15: the two PATs (rotate_by 2027-06-01) are breached, the rest is not.
 	for _, st := range v.StaticSecrets {
 		wantBreach := strings.HasPrefix(st.Name, "github-packages-")

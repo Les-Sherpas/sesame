@@ -79,7 +79,7 @@ func Resolve(p Peer, authorization string, snap *material.Snapshot) (*registry.C
 			return nil, &Denied{http.StatusUnauthorized, "unknown broker handle"}
 		}
 		c, ok := snap.Registry.Client(name)
-		if !ok {
+		if !ok || !c.IsCI() {
 			return nil, &Denied{http.StatusUnauthorized, "unknown broker handle"}
 		}
 		return c, nil

@@ -32,7 +32,10 @@ func TestDefaultURLConnectsOnlyInsideTheTailnet(t *testing.T) {
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
-	c := FromEnv(func(string) string { return "" })
+	c, err := FromEnv(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
 	if c.BaseURL != "https://sesame.nodes.sherpas.com" {
 		t.Fatalf("default URL = %s", c.BaseURL)
 	}
@@ -44,12 +47,15 @@ func TestDefaultURLConnectsOnlyInsideTheTailnet(t *testing.T) {
 		}
 	}
 
-	explicit := FromEnv(func(k string) string {
+	explicit, err := FromEnv(func(k string) string {
 		if k == "SESAME_URL" {
 			return srv.URL + "/"
 		}
 		return ""
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := explicit.WhoAmI(context.Background()); err != nil {
 		t.Fatalf("an explicit SESAME_URL is used as given: %v", err)
 	}

@@ -91,6 +91,7 @@ func TestLoadEmptyRuntimeIsUnconfigured(t *testing.T) {
 func TestLoadRejects(t *testing.T) {
 	for name, files := range map[string]map[string]string{
 		"handle for an operator":   {"handles.json": `{"` + HashHandle("x") + `":"loup"}`},
+		"handle for a workload":    {"handles.json": `{"` + HashHandle("x") + `":"deploy-bot"}`},
 		"handle key not a sha256":  {"handles.json": `{"abc":"oh-my-pi"}`},
 		"aws.json missing a field": {"aws.json": `{"access_key_id":"AKIAX"}`},
 		"app.pem not a key":        {"app.pem": "not a PEM block\n"},

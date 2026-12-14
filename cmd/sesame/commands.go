@@ -258,8 +258,12 @@ func cmdWhoami(ctx context.Context, c *client.Client, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	// An operator pins node_key in the registry (node_keys) to be admitted from this device.
-	fmt.Fprintf(stdout, "node:   %s\nkey:    %s\ntags:   %s\nlogin:  %s\n", w.Node, w.NodeKey, strings.Join(w.Tags, ","), w.Login)
+	if w.Auth != "" {
+		fmt.Fprintf(stdout, "auth:    %s\nissuer:  %s\nsubject: %s\n", w.Auth, w.Issuer, w.Subject)
+	} else {
+		// An operator pins node_key in the registry (node_keys) to be admitted from this device.
+		fmt.Fprintf(stdout, "node:   %s\nkey:    %s\ntags:   %s\nlogin:  %s\n", w.Node, w.NodeKey, strings.Join(w.Tags, ","), w.Login)
+	}
 	if w.Denied != "" {
 		fmt.Fprintf(stdout, "denied: %s\n", w.Denied)
 		return errors.New("the broker would refuse this caller")
@@ -279,8 +283,8 @@ func cmdRegistry(args []string, stdout io.Writer) error {
 	for _, w := range r.Warnings() {
 		fmt.Fprintln(stdout, "warning:", w)
 	}
-	fmt.Fprintf(stdout, "ok: %d clients, %d static secrets, %d aws roles, %d registered\n",
-		len(r.Clients), len(r.StaticSecrets), len(r.AWSRoles), len(r.Registered))
+	fmt.Fprintf(stdout, "ok: %d issuers, %d clients, %d static secrets, %d aws roles, %d registered\n",
+		len(r.Issuers), len(r.Clients), len(r.StaticSecrets), len(r.AWSRoles), len(r.Registered))
 	return nil
 }
 
@@ -295,11 +299,14 @@ func cmdLs(args []string, stdout io.Writer) error {
 		return err
 	}
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "CLIENT\tKIND\tEVENTS / LOGIN\tGRANTS")
+	fmt.Fprintln(w, "CLIENT\tKIND\tEVENTS / LOGIN / IDENTITY\tGRANTS")
 	for _, c := range r.Clients {
 		who := strings.Join(c.HandleEvents, ",")
-		if c.Kind == registry.KindOperator {
+		switch c.Kind {
+		case registry.KindOperator:
 			who = c.HeadscaleLogin
+		case registry.KindWorkload:
+			who = federation(c)
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Name, c.Kind, who, grants(c))
 	}
@@ -316,6 +323,35 @@ func cmdLs(args []string, stdout io.Writer) error {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", g.Name, g.Kind, g.Material, g.RotateBy)
 	}
 	return w.Flush()
+}
+
+// federation lists a workload's identities: issuer:subject, a role ARN, or "key".
+func federation(c registry.Client) string {
+	var out []string
+	for _, f := range c.Federation {
+		switch {
+		case f.OIDC != nil:
+			out = append(out, f.OIDC.Issuer+":"+f.OIDC.Subject)
+		case f.AWS != nil:
+			out = append(out, f.AWS.RoleARN)
+		case f.Key != nil:
+			out = append(out, "key")
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// cmdKeygen writes a workload's new Ed25519 key and prints the registry line for it.
+func cmdKeygen(args []string, stdout io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("usage: sesame keygen <private-key-file>")
+	}
+	pub, err := client.GenerateKey(args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "public_key: %s\n", pub)
+	return nil
 }
 
 func grants(c registry.Client) string {

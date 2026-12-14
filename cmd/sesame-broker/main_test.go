@@ -24,6 +24,27 @@ import (
 	"github.com/Les-Sherpas/sesame/internal/tlscert"
 )
 
+func TestPublicAudience(t *testing.T) {
+	for _, tc := range []struct {
+		addr, origin, want string
+		ok                 bool
+	}{
+		{"", "", "", true},
+		{":8080", "https://sesame.sherpas.com", "https://sesame.sherpas.com", true},
+		{":8080", "https://sesame.sherpas.com/", "", false},
+		{":8080", "http://sesame.sherpas.com", "", false},
+		{":8080", "https://sesame.sherpas.com/v1", "", false},
+		{":8080", "https://sesame.sherpas.com?x=1", "", false},
+		{":8080", "", "", false},
+		{"", "https://sesame.sherpas.com", "", false},
+	} {
+		got, err := publicAudience(tc.addr, tc.origin)
+		if (err == nil) != tc.ok || got != tc.want {
+			t.Errorf("publicAudience(%q, %q) = %q, %v", tc.addr, tc.origin, got, err)
+		}
+	}
+}
+
 // TestServeSeesThePeerOnBothPorts serves one handler on a plain and a TLS listener, as
 // the broker does on 80 and 443: on both, r.RemoteAddr (what WhoIs is asked about) is the
 // client's own address, and cancelling ctx shuts both down.

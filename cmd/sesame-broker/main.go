@@ -1,6 +1,7 @@
 // Command sesame-broker is the machine credential broker: a Headscale node (tsnet, tag:sesame)
-// serving the API of internal/server on its tailnet address only: port 80, and with
-// TLS_DIR set also port 443 with the certificate cert-manager writes there.
+// serving the API of internal/server on its tailnet address: port 80, and with TLS_DIR
+// set also port 443 with the certificate cert-manager writes there. With PUBLIC_ADDR set
+// it also serves the workload routes on a public listener behind the cluster's ingress.
 package main
 
 import (
@@ -9,9 +10,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -31,6 +34,7 @@ import (
 	"github.com/Les-Sherpas/sesame/internal/stepup"
 	"github.com/Les-Sherpas/sesame/internal/tlscert"
 	"github.com/Les-Sherpas/sesame/internal/ui"
+	"github.com/Les-Sherpas/sesame/internal/workload"
 )
 
 // version and commit are stamped by the release build (-X main.version, -X main.commit).
@@ -100,6 +104,22 @@ func reloadEvent(event, reason string, s *material.Snapshot) audit.Event {
 	return e
 }
 
+// publicAudience checks the public listener's settings: both empty (no public listener),
+// or an address and the https:// origin every proof must name as its audience.
+func publicAudience(addr, origin string) (string, error) {
+	if addr == "" {
+		if origin != "" {
+			return "", errors.New("PUBLIC_URL is set without PUBLIC_ADDR")
+		}
+		return "", nil
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.User != nil || u.Fragment != "" {
+		return "", fmt.Errorf("PUBLIC_URL %q must be an https:// origin with no path", origin)
+	}
+	return origin, nil
+}
+
 // tlsEvent names the certificate in service: the SHA-256 of its DER and when it expires.
 func tlsEvent(event, reason string, leaf *x509.Certificate) audit.Event {
 	e := audit.Event{Event: event, Reason: reason}
@@ -149,6 +169,11 @@ func run() error {
 	appID, err := strconv.ParseInt(env("GITHUB_APP_ID", "6134022"), 10, 64)
 	if err != nil {
 		return fmt.Errorf("GITHUB_APP_ID: %w", err)
+	}
+	publicAddr := os.Getenv("PUBLIC_ADDR")
+	audience, err := publicAudience(publicAddr, os.Getenv("PUBLIC_URL"))
+	if err != nil {
+		return err
 	}
 	log := &audit.Logger{W: os.Stdout, Err: os.Stderr, Now: time.Now}
 	opts, err := materialOptions(os.Getenv)
@@ -256,6 +281,15 @@ func run() error {
 		StepUp: &stepup.Verifier{Now: time.Now},
 		Limits: server.DefaultRateLimits(),
 	}
+	// One client for STS and the issuers' key sets: a redirect would send the request to
+	// a host the broker did not check.
+	outbound := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	api.Workload = &workload.Verifier{
+		Audience: audience, Now: time.Now, Started: time.Now(), STS: outbound,
+		JWKS: &workload.RemoteKeys{HTTP: outbound, Now: time.Now, OnError: func(uri string, err error) {
+			log.Log(audit.Event{Event: "error", Engine: "jwks", Target: uri, Reason: err.Error()})
+		}},
+	}
 	go func() {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
@@ -280,5 +314,28 @@ func run() error {
 		return st.Self.DNSName, st.BackendState, nil
 	})
 
-	return serve(ctx, newHTTPServer(api.Handler()), lns...)
+	if audience == "" {
+		return serve(ctx, newHTTPServer(api.Handler()), lns...)
+	}
+	pln, err := net.Listen("tcp", publicAddr)
+	if err != nil {
+		return fmt.Errorf("public listen: %w", err)
+	}
+	// A workload proof (a JWT, a signed STS request) is a few KB of headers.
+	public := newHTTPServer(api.PublicHandler())
+	public.MaxHeaderBytes = 64 << 10
+	// Either listener failing stops both.
+	srvCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	publicErr := make(chan error, 1)
+	go func() {
+		publicErr <- serve(srvCtx, public, pln)
+		cancel()
+	}()
+	err = serve(srvCtx, newHTTPServer(api.Handler()), lns...)
+	cancel()
+	if perr := <-publicErr; err == nil {
+		err = perr
+	}
+	return err
 }

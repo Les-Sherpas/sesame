@@ -151,6 +151,26 @@ sesame mint homebrew-tap --perm contents=write    # prints a 1 h token
 Images: `ghcr.io/les-sherpas/sesame-broker` (private) and `ghcr.io/les-sherpas/sesame` (public), both
 pinned by digest by their consumers. A `v*` tag publishes them and the `sesame-darwin-arm64` release asset.
 
+## Workload access
+
+Callers outside the tailnet use the public listener (`PUBLIC_ADDR`, behind the cluster's ingress at
+`PUBLIC_URL`, `https://sesame.sherpas.com`; both unset disables it). It serves
+`GET /v1/secret/{name}`, `POST /v1/github/token`, `POST /v1/aws/creds` and `GET /v1/whoami`, to
+`kind: workload` clients only. A workload proves who it is on every request, and every proof names
+`PUBLIC_URL` as its audience. Design: `docs/specs/2026-12-14-workload-access-design.md`.
+
+| `SESAME_AUTH` | Proof | Registry entry |
+|---|---|---|
+| `k8s[:<file>]` | projected ServiceAccount token (default `/var/run/secrets/sesame/token`) | `oidc: { issuer: k3s, subject: system:serviceaccount:<ns>:<sa> }` |
+| `github-actions` | the job's OIDC token (`permissions: id-token: write`) | `oidc: { issuer: github-actions, subject: repo:Les-Sherpas/<repo>:…, claims: { repository_owner_id: "80389571" } }` |
+| `aws` | `GetCallerIdentity` signed with the default credential chain | `aws: { role_arn: arn:aws:iam::<account>:role/<role> }` |
+| `key:<client>:<file>` | a one-minute, single-use assertion signed with the key `sesame keygen <file>` wrote | `key: { public_key: ed25519:… }` |
+
+Issuers are declared once under `issuers:`, with an inline `jwks` (k3s:
+`kubectl get --raw /openid/v1/jwks`, updated when the cluster's signing key rotates) or a `jwks_uri`.
+A workload never holds a `*` grant and writes no protected repository; each identity belongs to one
+workload, and an OIDC identity is its issuer and subject whatever its claims.
+
 ## Supply chain
 
 `.woodpecker/check.yaml` runs on every push, pull request and the `nightly` cron: gitleaks on the

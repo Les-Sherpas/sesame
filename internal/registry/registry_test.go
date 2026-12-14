@@ -11,8 +11,8 @@ func TestLoadValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Clients) != 4 {
-		t.Fatalf("clients = %d, want 4", len(r.Clients))
+	if len(r.Clients) != 5 {
+		t.Fatalf("clients = %d, want 5", len(r.Clients))
 	}
 	s, ok := r.Static("github-packages-read")
 	if !ok || s.RotateBy != "2027-06-01" {

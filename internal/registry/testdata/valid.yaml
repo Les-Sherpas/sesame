@@ -1,3 +1,6 @@
+issuers:
+  - { name: github-actions, url: https://token.actions.githubusercontent.com, jwks_uri: https://token.actions.githubusercontent.com/.well-known/jwks }
+
 clients:
   - name: oh-my-pi
     kind: ci-repo
@@ -31,6 +34,15 @@ clients:
       - github: { repo: "*", permissions: { contents: write } }
       - aws:    { role: "*" }
       - static: { name: "*" }
+  - name: deploy-bot
+    kind: workload
+    owner: loup-peluso
+    federation:
+      - oidc: { issuer: github-actions, subject: "repo:Les-Sherpas/sesame:ref:refs/heads/main", claims: { repository_owner_id: "80389571" } }
+      - aws: { role_arn: "arn:aws:iam::226016658082:role/deploy-bot" }
+      - key: { public_key: "ed25519:1OCpF6oPTec0bA0FmgR_1JZiJuCHANUerdilitNFIms" }
+    allow:
+      - static: { name: github-packages-read }
 
 static_secrets:
   - { name: github-packages-read,  kind: github-pat-classic, scopes: [read:packages],  owner: loup-peluso, rotate_by: 2027-06-01 }

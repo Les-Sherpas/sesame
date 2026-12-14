@@ -57,6 +57,7 @@ var (
 )
 
 type Registry struct {
+	Issuers       []Issuer       `yaml:"issuers"`
 	Clients       []Client       `yaml:"clients"`
 	StaticSecrets []StaticSecret `yaml:"static_secrets"`
 	AWSRoles      []AWSRole      `yaml:"aws_roles"`
@@ -72,6 +73,8 @@ type Client struct {
 	// from a node whose key is listed. An operator with none is refused.
 	NodeKeys     []string `yaml:"node_keys"`
 	HandleEvents []string `yaml:"handle_events"`
+	// Federation lists the identities a workload proves on the public listener.
+	Federation []Federation `yaml:"federation"`
 	// Allow is what the client gets on every request. An operator's daily allow holds
 	// named grants and read-only access to every repository; anything wider is in
 	// BreakGlass.
@@ -385,7 +388,7 @@ func (r *Registry) validate() error {
 			}
 		}
 	}
-	return nil
+	return r.validateIdentities()
 }
 
 func validOwner(owner string) error {
@@ -442,8 +445,18 @@ func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool)
 		if len(c.HandleEvents) != 0 {
 			return errors.New("an operator has no handle_events")
 		}
+	case KindWorkload:
+		if strings.Contains(c.Name, ":") {
+			return errors.New("a workload name has no ':'")
+		}
+		if len(c.HandleEvents) != 0 {
+			return errors.New("a workload has no handle_events")
+		}
+		if len(c.Federation) == 0 {
+			return errors.New("a workload has at least one federation entry")
+		}
 	default:
-		return fmt.Errorf("kind %q is not %s, %s or %s", c.Kind, KindCIRepo, KindCIRepoPR, KindOperator)
+		return fmt.Errorf("kind %q is not %s, %s, %s or %s", c.Kind, KindCIRepo, KindCIRepoPR, KindOperator, KindWorkload)
 	}
 	if !operator && c.HeadscaleLogin != "" {
 		return errors.New("only an operator has a headscale_login")
@@ -455,6 +468,9 @@ func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool)
 		if !nodeKey.MatchString(k) {
 			return fmt.Errorf("node_keys: %q must match %s", k, nodeKey)
 		}
+	}
+	if c.Kind != KindWorkload && len(c.Federation) != 0 {
+		return errors.New("only a workload has federation")
 	}
 	daily := noWildcard
 	if operator {
@@ -570,6 +586,9 @@ func (c Client) validateGrant(g Grant, wild wildcards, statics map[string]Static
 	case g.AptSign != nil:
 		if c.Kind == KindCIRepoPR {
 			return errors.New("a pull-request client signs nothing")
+		}
+		if c.Kind == KindWorkload {
+			return errors.New("a workload signs nothing: the public listener has no apt signing route")
 		}
 		if g.AptSign.Key == Wildcard {
 			if wild == noWildcard {

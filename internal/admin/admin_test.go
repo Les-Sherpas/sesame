@@ -179,7 +179,7 @@ func TestRevokeHandleReloadsWhenWoodpeckerFails(t *testing.T) {
 
 func TestHandleRefusesNonCIClients(t *testing.T) {
 	a, _, _ := setup(t)
-	for _, name := range []string{"loup", "ghost"} {
+	for _, name := range []string{"loup", "deploy-bot", "ghost"} {
 		if err := a.IssueHandle(context.Background(), name); err == nil {
 			t.Fatalf("IssueHandle(%s) must fail", name)
 		}

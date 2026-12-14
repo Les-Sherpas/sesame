@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import registry from './api/fixtures/registry.json';
 import { registrySchema } from './api/schemas';
-import { attention, clientsWithRole, clientsWithStatic, matchesSearch, rotation } from './domain';
+import {
+  attention,
+  clientsWithRole,
+  clientsWithStatic,
+  federationLabel,
+  matchesSearch,
+  rotation,
+} from './domain';
 
 const reg = registrySchema.parse(registry);
 const now = new Date('2027-06-15T23:59:00Z');
@@ -21,6 +28,7 @@ describe('grants', () => {
       'sherpas-api',
       'sherpas-api:pr',
       'loup',
+      'deploy-bot',
     ]);
     expect(clientsWithRole(reg.clients, 'ecr-push').map((c) => c.name)).toEqual(['loup']);
   });
@@ -28,8 +36,21 @@ describe('grants', () => {
   it('searches name, login and grant targets case-insensitively', () => {
     const names = (q: string) => reg.clients.filter((c) => matchesSearch(c, q)).map((c) => c.name);
     expect(names('HOMEBREW')).toEqual(['oh-my-pi']);
-    expect(names('loup')).toHaveLength(4); // every client's owner is loup-peluso
+    expect(names('loup')).toHaveLength(5); // every client's owner is loup-peluso
     expect(names('apt-pub')).toEqual(['oh-my-pi']);
+    expect(names('80389571')).toEqual(['deploy-bot']); // a workload's federation claims
+  });
+});
+
+describe('federationLabel', () => {
+  it('names each identity on one line, claims sorted', () => {
+    expect(
+      federationLabel({ type: 'oidc', issuer: 'gha', subject: 's', claims: { b: '2', a: '1' } }),
+    ).toBe('gha s (a=1, b=2)');
+    expect(federationLabel({ type: 'aws', role_arn: 'arn:aws:iam::1:role/r' })).toBe(
+      'aws arn:aws:iam::1:role/r',
+    );
+    expect(federationLabel({ type: 'key', public_key: 'ed25519:x' })).toBe('key ed25519:x');
   });
 });
 

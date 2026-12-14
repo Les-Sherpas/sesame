@@ -1,6 +1,7 @@
 package server
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -30,17 +31,45 @@ type registryResponse struct {
 }
 
 // clientView holds headscale_login, node_keys (public WireGuard keys) and the fingerprints of
-// the step-up keys for an operator only, and handle_events and handle_loaded for a CI client only.
+// the step-up keys for an operator only, handle_events and handle_loaded for a CI client
+// only, and federation for a workload only.
 type clientView struct {
-	Name           string      `json:"name"`
-	Kind           string      `json:"kind"`
-	Owner          string      `json:"owner,omitempty"`
-	HeadscaleLogin string      `json:"headscale_login,omitempty"`
-	NodeKeys       []string    `json:"node_keys,omitempty"`
-	StepUpKeys     []string    `json:"step_up_keys,omitempty"`
-	HandleEvents   []string    `json:"handle_events,omitempty"`
-	HandleLoaded   *bool       `json:"handle_loaded,omitempty"`
-	Allow          []grantView `json:"allow"`
+	Name           string           `json:"name"`
+	Kind           string           `json:"kind"`
+	Owner          string           `json:"owner,omitempty"`
+	HeadscaleLogin string           `json:"headscale_login,omitempty"`
+	NodeKeys       []string         `json:"node_keys,omitempty"`
+	StepUpKeys     []string         `json:"step_up_keys,omitempty"`
+	HandleEvents   []string         `json:"handle_events,omitempty"`
+	HandleLoaded   *bool            `json:"handle_loaded,omitempty"`
+	Federation     []federationView `json:"federation,omitempty"`
+	Allow          []grantView      `json:"allow"`
+}
+
+// federationView is one identity of a workload, tagged by type: oidc carries issuer
+// (the issuer's name), subject and claims, aws carries role_arn, key carries public_key.
+type federationView struct {
+	Type      string            `json:"type"`
+	Issuer    string            `json:"issuer,omitempty"`
+	Subject   string            `json:"subject,omitempty"`
+	Claims    map[string]string `json:"claims,omitempty"`
+	RoleARN   string            `json:"role_arn,omitempty"`
+	PublicKey string            `json:"public_key,omitempty"`
+}
+
+func federationViews(fs []registry.Federation) []federationView {
+	out := make([]federationView, 0, len(fs))
+	for _, f := range fs {
+		switch {
+		case f.OIDC != nil:
+			out = append(out, federationView{Type: "oidc", Issuer: f.OIDC.Issuer, Subject: f.OIDC.Subject, Claims: maps.Clone(f.OIDC.Claims)})
+		case f.AWS != nil:
+			out = append(out, federationView{Type: "aws", RoleARN: f.AWS.RoleARN})
+		case f.Key != nil:
+			out = append(out, federationView{Type: "key", PublicKey: f.Key.PublicKey})
+		}
+	}
+	return out
 }
 
 // grantView is one allow entry, tagged by type: github carries repo and permissions,
@@ -135,7 +164,8 @@ func buildRegistryView(snap *material.Snapshot, now time.Time) registryResponse 
 	}
 	for _, c := range reg.Clients {
 		v := clientView{Name: c.Name, Kind: c.Kind, Owner: c.Owner, Allow: make([]grantView, 0, len(c.Allow))}
-		if c.Kind == registry.KindOperator {
+		switch c.Kind {
+		case registry.KindOperator:
 			v.HeadscaleLogin, v.NodeKeys = c.HeadscaleLogin, slices.Clone(c.NodeKeys)
 			if c.BreakGlass != nil {
 				for _, line := range c.BreakGlass.StepUpKeys {
@@ -144,7 +174,9 @@ func buildRegistryView(snap *material.Snapshot, now time.Time) registryResponse 
 					}
 				}
 			}
-		} else {
+		case registry.KindWorkload:
+			v.Federation = federationViews(c.Federation)
+		default:
 			loaded := handled[c.Name]
 			v.HandleEvents, v.HandleLoaded = slices.Clone(c.HandleEvents), &loaded
 		}

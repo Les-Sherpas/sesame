@@ -84,6 +84,7 @@ const kindLabels: Record<ClientKind, { label: string; tone: Tone }> = {
   'ci-repo': { label: 'CI', tone: 'info' },
   'ci-repo-pr': { label: 'CI pull request', tone: 'warn' },
   operator: { label: 'operator', tone: 'good' },
+  workload: { label: 'workload', tone: 'neutral' },
 };
 
 export function KindBadge({ kind }: { kind: ClientKind }) {

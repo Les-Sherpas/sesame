@@ -1,7 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { getRouteApi } from '@tanstack/react-router';
 import { registryQuery } from '../api/queries';
-import { clientKindSchema } from '../api/schemas';
+import { clientKindSchema, type Client } from '../api/schemas';
 import {
   ClientLink,
   Empty,
@@ -12,7 +12,20 @@ import {
   Table,
   Td,
 } from '../components/ui';
-import { matchesSearch } from '../domain';
+import { federationLabel, matchesSearch } from '../domain';
+
+/** How the client is known: its handle's events, its login, or its identities. */
+function who(c: Client): string {
+  switch (c.kind) {
+    case 'operator':
+      return c.headscale_login;
+    case 'workload':
+      return c.federation.map(federationLabel).join('; ');
+    case 'ci-repo':
+    case 'ci-repo-pr':
+      return c.handle_events.join(', ');
+  }
+}
 
 const route = getRouteApi('/clients');
 
@@ -75,7 +88,7 @@ export function ClientsPage() {
       {clients.length === 0 ? (
         <Empty>No client matches.</Empty>
       ) : (
-        <Table columns={['Client', 'Kind', 'Events / login', 'Handle', 'Grants']}>
+        <Table columns={['Client', 'Kind', 'Events / login / identity', 'Handle', 'Grants']}>
           {clients.map((c) => (
             <tr key={c.name}>
               <Td>
@@ -84,9 +97,9 @@ export function ClientsPage() {
               <Td>
                 <KindBadge kind={c.kind} />
               </Td>
-              <Td mono>{c.kind === 'operator' ? c.headscale_login : c.handle_events.join(', ')}</Td>
+              <Td mono>{who(c)}</Td>
               <Td>
-                {c.kind === 'operator' ? (
+                {c.kind === 'operator' || c.kind === 'workload' ? (
                   <span className="text-zinc-400">—</span>
                 ) : (
                   <Loaded loaded={c.handle_loaded} missing="none issued" />

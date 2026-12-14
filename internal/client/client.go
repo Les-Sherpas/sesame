@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -33,23 +34,43 @@ var tailnetPrefixes = []netip.Prefix{
 type Client struct {
 	BaseURL string
 	Handle  string
-	HTTP    *http.Client
+	// Prover proves a workload on the public listener (SESAME_AUTH); Handle is then empty.
+	Prover Prover
+	HTTP   *http.Client
 	// StepUp, when set, signs every request for the operator's break_glass grants.
 	StepUp stepup.Signer
 }
 
-// FromEnv reads SESAME_URL and SESAME_HANDLE (a CI repository's sesame_client secret).
-// Without SESAME_URL the client calls DefaultURL and connects only to a tailnet
-// address, whatever the name resolved to; an explicit SESAME_URL (a CI node's
-// sesame proxy, a test broker) is used as given.
-func FromEnv(getenv func(string) string) *Client {
+// FromEnv reads SESAME_URL, SESAME_HANDLE (a CI repository's sesame_client secret) and
+// SESAME_AUTH. With SESAME_AUTH the client is a workload: SESAME_URL must be the broker's
+// public https:// URL, which is also the audience of every proof. Otherwise, without
+// SESAME_URL the client calls DefaultURL and connects only to a tailnet address, whatever
+// the name resolved to; an explicit SESAME_URL (a CI node's sesame proxy, a test broker)
+// is used as given.
+func FromEnv(getenv func(string) string) (*Client, error) {
 	hc := &http.Client{Timeout: 30 * time.Second}
-	base := getenv("SESAME_URL")
+	base := strings.TrimRight(getenv("SESAME_URL"), "/")
+	if mode := getenv("SESAME_AUTH"); mode != "" {
+		if getenv("SESAME_HANDLE") != "" {
+			return nil, errors.New("SESAME_AUTH and SESAME_HANDLE are exclusive: a workload has no handle")
+		}
+		// base is the audience of every proof and the prefix of every request path: an
+		// origin alone, as the broker's PUBLIC_URL is.
+		if u, err := url.Parse(base); base == "" || err != nil || u.Scheme != "https" || u.Host == "" ||
+			u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.User != nil || u.Fragment != "" {
+			return nil, errors.New("SESAME_AUTH needs SESAME_URL, the broker's public https:// origin with no path")
+		}
+		p, err := proverFromEnv(mode, base, getenv)
+		if err != nil {
+			return nil, err
+		}
+		return &Client{BaseURL: base, Prover: p, HTTP: hc}, nil
+	}
 	if base == "" {
 		base = DefaultURL
 		hc.Transport = tailnetOnly()
 	}
-	return &Client{BaseURL: strings.TrimRight(base, "/"), Handle: getenv("SESAME_HANDLE"), HTTP: hc}
+	return &Client{BaseURL: base, Handle: getenv("SESAME_HANDLE"), HTTP: hc}, nil
 }
 
 // tailnetOnly is a transport that dials tailnet addresses alone and no proxy.
@@ -121,6 +142,10 @@ type WhoAmI struct {
 	Login   string   `json:"login"`
 	Client  string   `json:"client"`
 	Denied  string   `json:"denied"`
+	// Auth, Issuer and Subject describe a workload's proof on the public listener.
+	Auth    string `json:"auth"`
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
 }
 
 func (c *Client) GitHubToken(ctx context.Context, repo string, perms map[string]string) (*GitHubToken, error) {
@@ -169,7 +194,14 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.Handle != "" {
+	switch {
+	case c.Prover != nil:
+		h, err := c.Prover.Authorization(ctx)
+		if err != nil {
+			return fmt.Errorf("proof: %w", err)
+		}
+		req.Header.Set("Authorization", h)
+	case c.Handle != "":
 		req.Header.Set("Authorization", "Bearer "+c.Handle)
 	}
 	resp, err := c.HTTP.Do(req)
