@@ -11,8 +11,12 @@ when:
   - event: tag
     ref: refs/tags/v*
 
+# Only builder-sesame-release (r4, a host that runs no other repository's jobs) takes this
+# workflow: its agent carries `!pool=sesame-release,!repo=Les-Sherpas/sesame`, and no other
+# agent has that pool (sherpas-infrastructure docs/woodpecker-linux-agents/README.md).
 labels:
   platform: linux/amd64
+  pool: sesame-release
 
 # Credentials never touch the workspace or a log: kaniko builds each image to a tarball
 # without pushing (it needs no credential: every base image is public), and the attest
