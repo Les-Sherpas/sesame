@@ -6,6 +6,7 @@ package workload
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +58,16 @@ func (v *Verifier) Resolve(r *http.Request, snap *material.Snapshot) (*registry.
 		return v.awsProof(r.Context(), enc, snap.Registry)
 	}
 	return nil, Identity{}, unauthorized("present a workload proof: Bearer <token> or " + AWSScheme + " <signed request>")
+}
+
+// quote renders a value an unauthenticated caller chose, cut to 64 bytes, for a refusal
+// reason: the reason reaches both the response and the audit log.
+func quote(s string) string {
+	const limit = 64
+	if len(s) > limit {
+		return strconv.Quote(s[:limit]) + "…"
+	}
+	return strconv.Quote(s)
 }
 
 func unauthorized(reason string) error {

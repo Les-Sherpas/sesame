@@ -33,7 +33,7 @@ func (v *Verifier) bearer(ctx context.Context, raw string, reg *registry.Registr
 		slices.ContainsFunc(c.Federation, func(f registry.Federation) bool { return f.Key != nil }) {
 		return v.assertion(raw, c)
 	}
-	return nil, Identity{}, unauthorized(fmt.Sprintf("iss %q is neither a registered issuer nor a workload with a key", peek.Issuer))
+	return nil, Identity{}, unauthorized(fmt.Sprintf("iss %s is neither a registered issuer nor a workload with a key", quote(peek.Issuer)))
 }
 
 func (v *Verifier) parser(methods []string, extra ...jwt.ParserOption) *jwt.Parser {
@@ -75,16 +75,21 @@ func (v *Verifier) issuerKeys(ctx context.Context, is *registry.Issuer, kid stri
 			return nil, err
 		}
 	}
-	if kid != "" {
-		k, ok := set[kid]
-		if !ok {
-			return nil, fmt.Errorf("issuer %s has no key %q", is.Name, kid)
-		}
-		return k, nil
-	}
 	all := jwt.VerificationKeySet{}
-	for _, k := range set {
-		all.Keys = append(all.Keys, k)
+	if kid != "" {
+		keys, ok := set[kid]
+		if !ok {
+			return nil, fmt.Errorf("issuer %s has no key %s", is.Name, quote(kid))
+		}
+		for _, k := range keys {
+			all.Keys = append(all.Keys, k)
+		}
+		return all, nil
+	}
+	for _, keys := range set {
+		for _, k := range keys {
+			all.Keys = append(all.Keys, k)
+		}
 	}
 	return all, nil
 }

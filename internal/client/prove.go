@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -127,16 +128,29 @@ type AWS struct {
 	Audience, Region string
 	Credentials      aws.CredentialsProvider
 	Now              func() time.Time
+
+	mu sync.Mutex // guards Credentials, set from the default config on first use
+}
+
+// provider loads the SDK's default credentials once: its provider caches them until
+// they near expiry, so later requests neither reread the config nor ask IMDS again.
+func (a *AWS) provider(ctx context.Context) (aws.CredentialsProvider, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.Credentials == nil {
+		cfg, err := config.LoadDefaultConfig(ctx)
+		if err != nil {
+			return nil, err
+		}
+		a.Credentials = cfg.Credentials
+	}
+	return a.Credentials, nil
 }
 
 func (a *AWS) Authorization(ctx context.Context) (string, error) {
-	provider := a.Credentials
-	if provider == nil {
-		cfg, err := config.LoadDefaultConfig(ctx)
-		if err != nil {
-			return "", fmt.Errorf("AWS credentials: %w", err)
-		}
-		provider = cfg.Credentials
+	provider, err := a.provider(ctx)
+	if err != nil {
+		return "", fmt.Errorf("AWS credentials: %w", err)
 	}
 	creds, err := provider.Retrieve(ctx)
 	if err != nil {

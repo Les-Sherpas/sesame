@@ -54,8 +54,11 @@ func FromEnv(getenv func(string) string) (*Client, error) {
 		if getenv("SESAME_HANDLE") != "" {
 			return nil, errors.New("SESAME_AUTH and SESAME_HANDLE are exclusive: a workload has no handle")
 		}
-		if u, err := url.Parse(base); base == "" || err != nil || u.Scheme != "https" || u.Host == "" {
-			return nil, errors.New("SESAME_AUTH needs SESAME_URL, the broker's public https:// URL")
+		// base is the audience of every proof and the prefix of every request path: an
+		// origin alone, as the broker's PUBLIC_URL is.
+		if u, err := url.Parse(base); base == "" || err != nil || u.Scheme != "https" || u.Host == "" ||
+			u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.User != nil || u.Fragment != "" {
+			return nil, errors.New("SESAME_AUTH needs SESAME_URL, the broker's public https:// origin with no path")
 		}
 		p, err := proverFromEnv(mode, base, getenv)
 		if err != nil {

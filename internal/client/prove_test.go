@@ -195,6 +195,8 @@ func TestFromEnvWorkload(t *testing.T) {
 	refused := map[string]func(string) string{
 		"no SESAME_URL":             env("SESAME_AUTH", "k8s"),
 		"http SESAME_URL":           env("SESAME_AUTH", "k8s", "SESAME_URL", "http://sesame.sherpas.com"),
+		"SESAME_URL with a path":    env("SESAME_AUTH", "k8s", "SESAME_URL", aud+"/x"),
+		"SESAME_URL with a query":   env("SESAME_AUTH", "k8s", "SESAME_URL", aud+"?y"),
 		"with a handle":             env("SESAME_AUTH", "k8s", "SESAME_URL", aud, "SESAME_HANDLE", "bh"),
 		"unknown mode":              env("SESAME_AUTH", "oidc", "SESAME_URL", aud),
 		"key without a file":        env("SESAME_AUTH", "key:mac-build", "SESAME_URL", aud),

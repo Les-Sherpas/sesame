@@ -95,7 +95,9 @@ func brokerCommand(ctx context.Context, c *client.Client, args []string, getenv 
 		return cmdGet(ctx, c, args[1:], getenv, stdout)
 	case "apt-sign":
 		return cmdAptSign(ctx, c, args[1:], getenv, stdout)
-	default:
+	case "whoami":
 		return cmdWhoami(ctx, c, stdout)
+	default:
+		return fmt.Errorf("%s is not a broker command", args[0])
 	}
 }

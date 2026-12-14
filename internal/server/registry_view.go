@@ -1,6 +1,7 @@
 package server
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -61,7 +62,7 @@ func federationViews(fs []registry.Federation) []federationView {
 	for _, f := range fs {
 		switch {
 		case f.OIDC != nil:
-			out = append(out, federationView{Type: "oidc", Issuer: f.OIDC.Issuer, Subject: f.OIDC.Subject, Claims: f.OIDC.Claims})
+			out = append(out, federationView{Type: "oidc", Issuer: f.OIDC.Issuer, Subject: f.OIDC.Subject, Claims: maps.Clone(f.OIDC.Claims)})
 		case f.AWS != nil:
 			out = append(out, federationView{Type: "aws", RoleARN: f.AWS.RoleARN})
 		case f.Key != nil:

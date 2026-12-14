@@ -53,7 +53,8 @@ func (v *Verifier) awsProof(ctx context.Context, enc string, reg *registry.Regis
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&sr); err != nil {
-		return nil, id, unauthorized("signed request: " + err.Error())
+		// The decoder's error names the caller's fields: a fixed reason echoes nothing.
+		return nil, id, unauthorized("signed request: not a JSON object of url, headers and body")
 	}
 	req, err := v.stsRequest(ctx, sr)
 	if err != nil {
@@ -78,7 +79,7 @@ func (v *Verifier) awsProof(ctx context.Context, enc string, reg *registry.Regis
 func (v *Verifier) stsRequest(ctx context.Context, sr SignedRequest) (*http.Request, error) {
 	u, err := url.Parse(sr.URL)
 	if err != nil || u.Scheme != "https" || !stsHost.MatchString(u.Host) || u.Path != "/" || u.RawQuery != "" || u.User != nil || u.Fragment != "" {
-		return nil, fmt.Errorf("url %q is not an STS endpoint", sr.URL)
+		return nil, fmt.Errorf("url %s is not an STS endpoint", quote(sr.URL))
 	}
 	if sr.Body != STSBody {
 		return nil, errors.New("the body is not GetCallerIdentity")
