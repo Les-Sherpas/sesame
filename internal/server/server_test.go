@@ -16,6 +16,7 @@ import (
 
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 
 	"github.com/Les-Sherpas/sesame/internal/audit"
 	"github.com/Les-Sherpas/sesame/internal/awssts"
@@ -29,8 +30,22 @@ const (
 	ghRunner   = "100.64.0.11:40000"
 	laptop     = "100.64.0.20:40000"
 	stranger   = "100.64.0.21:40000"
-	nobody     = "100.64.0.99:40000"
+	// A node someone registered under the operator's login with the Headscale API key.
+	forged = "100.64.0.22:40000"
+	nobody = "100.64.0.99:40000"
+
+	laptopKey = "nodekey:41a2aef0edb2533d56636dd40a3d2c1f8c5f52eb9f98d68d5a09e25f28dc3122"
+	forgedKey = "nodekey:3c9df4fa5cfba5bd47b6dd5bde4572a75143eb6ce87522a251fded89547f31b9"
 )
+
+func nodeKey(t *testing.T, s string) key.NodePublic {
+	t.Helper()
+	var k key.NodePublic
+	if err := k.UnmarshalText([]byte(s)); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
 
 type fakeWhoIs map[string]*apitype.WhoIsResponse
 
@@ -91,8 +106,9 @@ func setup(t *testing.T) (*Server, *fakeGitHub, *fakeAWS, *bytes.Buffer) {
 		WhoIs: fakeWhoIs{
 			woodpecker: {Node: &tailcfg.Node{Name: "woodpecker-r1.", Tags: []string{"tag:woodpecker"}}, UserProfile: &tailcfg.UserProfile{LoginName: "tagged-devices"}},
 			ghRunner:   {Node: &tailcfg.Node{Name: "gha.", Tags: []string{"tag:ci"}}},
-			laptop:     {Node: &tailcfg.Node{Name: "loup-laptop."}, UserProfile: &tailcfg.UserProfile{LoginName: "loup"}},
+			laptop:     {Node: &tailcfg.Node{Name: "loup-laptop.", Key: nodeKey(t, laptopKey)}, UserProfile: &tailcfg.UserProfile{LoginName: "loup"}},
 			stranger:   {Node: &tailcfg.Node{Name: "other."}, UserProfile: &tailcfg.UserProfile{LoginName: "denis"}},
+			forged:     {Node: &tailcfg.Node{Name: "loup-laptop.", Key: nodeKey(t, forgedKey)}, UserProfile: &tailcfg.UserProfile{LoginName: "loup"}},
 		},
 	}
 	return s, gh, aw, &logs
@@ -145,6 +161,7 @@ func TestRefusals(t *testing.T) {
 		{"tag:ci peer", "GET", "/v1/secret/macos-signing-p12", ghRunner, "bh_omp", "", 403},
 		{"operator with bearer", "GET", "/v1/secret/macos-signing-p12", laptop, "bh_omp", "", 403},
 		{"unregistered login", "GET", "/v1/secret/macos-signing-p12", stranger, "", "", 403},
+		{"operator login on an unpinned node", "GET", "/v1/secret/macos-signing-p12", forged, "", "", 403},
 		{"unknown peer", "GET", "/v1/secret/macos-signing-p12", nobody, "", "", 403},
 		{"path-escaping repo", "POST", "/v1/github/token", laptop, "", `{"repo":"../x","permissions":{"contents":"read"}}`, 400},
 		{"unknown field", "POST", "/v1/github/token", laptop, "", `{"repo":"x","perms":{}}`, 400},
@@ -195,6 +212,24 @@ func TestWhoami(t *testing.T) {
 	rec = do(s, "GET", "/v1/whoami", woodpecker, "bh_omp", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"client":"oh-my-pi"`) {
 		t.Fatalf("ci whoami: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestForgedOperatorNodeIsAudited(t *testing.T) {
+	s, _, _, logs := setup(t)
+	if rec := do(s, "POST", "/v1/aws/creds", forged, "", `{"role":"apt-publisher"}`); rec.Code != 403 {
+		t.Fatalf("forged operator node: status %d", rec.Code)
+	}
+	var e audit.Event
+	if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.Event != "deny" || e.Login != "loup" || e.NodeKey != forgedKey || !strings.HasPrefix(e.Reason, "operator node not pinned") {
+		t.Fatalf("audit = %+v", e)
+	}
+	rec := do(s, "GET", "/v1/whoami", laptop, "", "")
+	if !strings.Contains(rec.Body.String(), `"client":"loup"`) || !strings.Contains(rec.Body.String(), `"node_key":"`+laptopKey+`"`) {
+		t.Fatalf("pinned laptop whoami: %s", rec.Body)
 	}
 }
 

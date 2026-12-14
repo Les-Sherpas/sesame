@@ -118,7 +118,8 @@ func cmdWhoami(ctx context.Context, c *client.Client, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "node:   %s\ntags:   %s\nlogin:  %s\n", w.Node, strings.Join(w.Tags, ","), w.Login)
+	// An operator pins node_key in the registry (node_keys) to be admitted from this device.
+	fmt.Fprintf(stdout, "node:   %s\nkey:    %s\ntags:   %s\nlogin:  %s\n", w.Node, w.NodeKey, strings.Join(w.Tags, ","), w.Login)
 	if w.Denied != "" {
 		fmt.Fprintf(stdout, "denied: %s\n", w.Denied)
 		return errors.New("the broker would refuse this caller")

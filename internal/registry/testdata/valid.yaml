@@ -26,6 +26,7 @@ clients:
   - name: loup
     kind: operator
     headscale_login: loup
+    node_keys: ["nodekey:41a2aef0edb2533d56636dd40a3d2c1f8c5f52eb9f98d68d5a09e25f28dc3122"]
     allow:
       - github: { repo: "*", permissions: { contents: write } }
       - aws:    { role: "*" }

@@ -83,7 +83,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, engine, ta
 		s.refuse(w, audit.Event{Peer: r.RemoteAddr, Engine: engine, Target: target}, http.StatusForbidden, "peer identity unavailable")
 		return nil, false
 	}
-	ev := audit.Event{Peer: peer.Addr, Node: peer.Node, Tags: peer.Tags, Login: peer.Login, Engine: engine, Target: target}
+	ev := audit.Event{Peer: peer.Addr, Node: peer.Node, NodeKey: peer.NodeKey, Tags: peer.Tags, Login: peer.Login, Engine: engine, Target: target}
 	client, err := identity.Resolve(peer, r.Header.Get("Authorization"), snap)
 	if err != nil {
 		var d *identity.Denied
@@ -254,7 +254,7 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := whoamiResponse{Peer: peer}
-	ev := audit.Event{Event: "whoami", Peer: peer.Addr, Node: peer.Node, Tags: peer.Tags, Login: peer.Login, Engine: "whoami", Status: http.StatusOK}
+	ev := audit.Event{Event: "whoami", Peer: peer.Addr, Node: peer.Node, NodeKey: peer.NodeKey, Tags: peer.Tags, Login: peer.Login, Engine: "whoami", Status: http.StatusOK}
 	if c, err := identity.Resolve(peer, r.Header.Get("Authorization"), snap); err != nil {
 		out.Denied, ev.Reason = err.Error(), err.Error()
 	} else {
