@@ -129,7 +129,8 @@ to `--target` (`sesame.nodes.sherpas.com:443`) in TLS, verified against the syst
 - a CI client holds a write permission on `sherpas-gitops`, `sherpas-infrastructure`,
   `sherpas-eks-gitops` or `sesame`. The one exception is the repository's own release client: the
   unsuffixed client named after it, with `handle_events: [tag]`, on that repository;
-- a pull-request client (`<repo>:pr`) holds a write permission, an AWS role, a non-read static or an `apt_sign` grant;
+- a pull-request client (`<repo>:pr`) holds a write permission, an AWS role, a static secret that is
+  not read-only (below; the broker refuses it too, whatever `REGISTRY_ENFORCE_TAG_ONLY_WRITES` says) or an `apt_sign` grant;
 - an `owner` (of a client or a static secret) is not a GitHub login (`^[A-Za-z0-9](-?[A-Za-z0-9])*$`,
   at most 39 characters): the SSM document uses it in a root shell;
 - an operator with `break_glass` holds a wildcard beyond read-only GitHub access in `allow`, or a

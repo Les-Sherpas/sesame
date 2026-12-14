@@ -80,9 +80,11 @@ func TestTagOnlyWritesPullRequestClient(t *testing.T) {
   - { name: app:pr, kind: ci-repo-pr, handle_events: [pull_request], allow: [ { static: { name: pat-write } } ] }`)); err == nil {
 		t.Fatal("Parse gave a pull-request client a write static")
 	}
-	if _, err := Parse([]byte(statics + `
-  - { name: app:pr, kind: ci-repo-pr, handle_events: [pull_request], allow: [ { static: { name: unknown-read } } ] }`)); err == nil {
-		t.Fatal("Parse gave a pull-request client a static of a kind not provably read-only")
+	for _, static := range []string{"unknown-read", "pat-read-repo"} {
+		if _, err := Parse([]byte(statics + `
+  - { name: app:pr, kind: ci-repo-pr, handle_events: [pull_request], allow: [ { static: { name: ` + static + ` } } ] }`)); err == nil {
+			t.Fatalf("Parse gave a pull-request client %s, which is not provably read-only", static)
+		}
 	}
 	r, err := Parse([]byte(statics + `
   - { name: app:pr, kind: ci-repo-pr, handle_events: [pull_request], allow: [ { static: { name: pat-read } } ] }`))
@@ -124,8 +126,19 @@ func TestTagOnlyWritesReportsEveryFault(t *testing.T) {
 		got = append(got, f.Error())
 	}
 	if len(got) != 3 || !strings.Contains(got[0], `"pat-write"`) || !strings.Contains(got[1], `"gpg"`) ||
-		!strings.Contains(got[2], `client "b:nightly"`) || !strings.Contains(got[2], "b:publish") {
+		!strings.Contains(got[2], `client "b:nightly"`) || !strings.Contains(got[2], "move it to a tag-only b:publish client") {
 		t.Fatalf("faults = %q", got)
+	}
+}
+
+func TestTagOnlyWritesOnAPublishClient(t *testing.T) {
+	r, err := Parse([]byte(statics + `
+  - { name: b:publish, kind: ci-repo, handle_events: [tag, push], allow: [ { static: { name: pat-write } } ] }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if faults := r.TagOnlyWrites(); len(faults) != 1 || !strings.Contains(faults[0].Error(), "make b:publish tag-only") {
+		t.Fatalf("faults = %v", faults)
 	}
 }
 

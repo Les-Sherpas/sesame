@@ -670,7 +670,11 @@ func (r *Registry) TagOnlyWrites() []error {
 		if len(exposed) == 0 {
 			continue
 		}
-		fix := fmt.Sprintf("move it to a tag-only %s:publish client (kind %s, handle_events [tag])", RepoOf(c.Name), KindCIRepo)
+		publish := RepoOf(c.Name) + ":publish"
+		fix := fmt.Sprintf("move it to a tag-only %s client (kind %s, handle_events [tag])", publish, KindCIRepo)
+		if c.Name == publish {
+			fix = fmt.Sprintf("make %s tag-only (handle_events [tag])", publish)
+		}
 		for _, g := range c.Grants(true) {
 			if g.Static == nil {
 				continue
