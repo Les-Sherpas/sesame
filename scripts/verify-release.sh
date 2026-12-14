@@ -24,7 +24,7 @@ source_repo=https://github.com/Les-Sherpas/sesame
 [[ -s $key ]] || { echo "no public key at $key" >&2; exit 1; }
 verify=(--key "$key" --insecure-ignore-tlog=true)
 
-usage() { sed -n 4,5p "$0" >&2; exit 2; }
+usage() { sed -n 6,7p "$0" >&2; exit 2; }
 
 # check_provenance <in-toto statement JSON> <expected tag or empty>
 check_provenance() {
@@ -47,7 +47,7 @@ image)
 	[[ $ref =~ @sha256:[0-9a-f]{64}$ ]] || usage
 	cosign verify "${verify[@]}" "$ref" >/dev/null
 	echo "signature: ok"
-	statement=$(cosign verify-attestation "${verify[@]}" --type slsaprovenance1 "$ref" | jq -s -r '.[0].payload' | base64 -d)
+	statement=$(cosign verify-attestation "${verify[@]}" --type slsaprovenance1 "$ref" | jq -s -r '.[0].payload' | base64 --decode)
 	check_provenance "$statement" "${3:-}"
 	cosign verify-attestation "${verify[@]}" --type spdxjson "$ref" >/dev/null
 	echo "sbom: ok"
@@ -63,11 +63,12 @@ darwin)
 	fi
 	(cd "$dir" && if command -v sha256sum >/dev/null; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi)
 	cosign verify-blob "${verify[@]}" --bundle "$blob.sigstore.json" "$blob"
-	statement=$(jq -r '.dsseEnvelope.payload' "$blob.provenance.sigstore.json" | base64 -d)
+	statement=$(jq -r '.dsseEnvelope.payload' "$blob.provenance.sigstore.json" | base64 --decode)
 	cosign verify-blob-attestation "${verify[@]}" --type slsaprovenance1 --bundle "$blob.provenance.sigstore.json" "$blob"
 	check_provenance "$statement" "$tag"
 	cosign verify-blob-attestation "${verify[@]}" --type spdxjson --bundle "$blob.sbom.sigstore.json" "$blob"
 	echo "sbom: ok"
+	echo "verified assets: $dir"
 	;;
 *) usage ;;
 esac

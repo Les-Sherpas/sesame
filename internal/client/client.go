@@ -71,7 +71,7 @@ func CheckTailnet(address string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s answered with %s, outside the tailnet (100.64.0.0/10): is Tailscale up with MagicDNS? Set SESAME_URL to override", DefaultURL, ip)
+	return fmt.Errorf("%s answered with %s, outside the tailnet (%s): is Tailscale up with MagicDNS? Set SESAME_URL to override", DefaultURL, ip, tailnetPrefixes)
 }
 
 type APIError struct {
