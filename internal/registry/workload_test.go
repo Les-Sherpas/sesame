@@ -180,6 +180,42 @@ aws_roles:`, 1)
 	}
 }
 
+// A workload-secret is shared by a team's services to authenticate one another: a workload
+// or an operator holds it, a CI client never does, and it declares no scopes.
+func TestWorkloadSecretStatic(t *testing.T) {
+	statics := strings.Replace(base, "aws_roles:", `  - { name: cron-secret, kind: workload-secret, owner: o, rotate_by: 2027-06-01 }
+  - { name: apt-key, kind: gpg-key, owner: o, rotate_by: 2027-06-01 }
+aws_roles:`, 1)
+	workload := func(static string) string {
+		return `
+  - { name: w, kind: workload, federation: [ { key: { public_key: "` + edKey + `" } } ], allow: [ { static: { name: ` + static + ` } } ] }`
+	}
+	cases := map[string]struct{ registry, want string }{
+		"workload holds it":         {statics + workload("cron-secret"), ""},
+		"operator holds it":         {statics + "\n  - { name: o, kind: operator, headscale_login: x, allow: [ { static: { name: cron-secret } } ] }", ""},
+		"operator holds every":      {statics + "\n  - { name: o, kind: operator, headscale_login: x, allow: [ { static: { name: \"*\" } } ] }", ""},
+		"workload gpg-key":          {statics + workload("apt-key"), "a workload gets only a read-only static secret"},
+		"workload write PAT":        {statics + workload("pkg-write"), "a workload gets only a read-only static secret"},
+		"ci-repo":                   {statics + "\n  - { name: a, kind: ci-repo, handle_events: [tag], allow: [ { static: { name: cron-secret } } ] }", "for workloads and operators only"},
+		"ci-repo-pr":                {statics + "\n  - { name: a:pr, kind: ci-repo-pr, handle_events: [pull_request], allow: [ { static: { name: cron-secret } } ] }", "for workloads and operators only"},
+		"scopes on workload-secret": {strings.Replace(statics, "kind: workload-secret,", "kind: workload-secret, scopes: [read:packages],", 1), "kind workload-secret takes no scopes"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(issuersYAML(t) + tc.registry))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestIssuerRejects(t *testing.T) {
 	k, _ := rsa.GenerateKey(rand.Reader, 2048)
 	weak, _ := rsa.GenerateKey(rand.Reader, 1024)
