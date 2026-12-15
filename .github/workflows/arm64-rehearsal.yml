@@ -37,12 +37,21 @@ jobs:
             q=".steps[] | select(.name == \"$step\")"
             img=$(yq "$q | .image" .woodpecker/release.yaml)
             echo "::group::$step"
-            docker run --rm -v "$PWD:$WS" -w "$WS" -e CI_COMMIT_TAG -e CI_COMMIT_SHA -e CI_WORKSPACE="$WS" \
-              -e PLUGIN_DRY_RUN="$(yq "$q | .settings.dry_run" .woodpecker/release.yaml)" \
-              -e PLUGIN_TARGET="$(yq "$q | .settings.target" .woodpecker/release.yaml)" \
-              -e PLUGIN_BUILD_ARGS="$(yq "$q | .settings.build_args" .woodpecker/release.yaml | envsubst)" \
-              -e PLUGIN_EXTRA_OPTS="$(yq "$q | .settings.extra_opts" .woodpecker/release.yaml | envsubst)" \
-              "$img"
+            if [ "$(yq "$q | has(\"settings\")" .woodpecker/release.yaml)" = true ]; then
+              docker run --rm -v "$PWD:$WS" -w "$WS" -e CI_COMMIT_TAG -e CI_COMMIT_SHA -e CI_WORKSPACE="$WS" \
+                -e PLUGIN_DRY_RUN="$(yq "$q | .settings.dry_run" .woodpecker/release.yaml)" \
+                -e PLUGIN_TARGET="$(yq "$q | .settings.target" .woodpecker/release.yaml)" \
+                -e PLUGIN_BUILD_ARGS="$(yq "$q | .settings.build_args" .woodpecker/release.yaml | envsubst)" \
+                -e PLUGIN_EXTRA_OPTS="$(yq "$q | .settings.extra_opts" .woodpecker/release.yaml | envsubst)" \
+                "$img"
+            else
+              yq "$q | .environment | to_entries | .[] | .key + \"=\" + .value" .woodpecker/release.yaml > "$RUNNER_TEMP/step.env"
+              yq "$q | .commands[]" .woodpecker/release.yaml > "$RUNNER_TEMP/step.sh"
+              cat "$RUNNER_TEMP/step.env" "$RUNNER_TEMP/step.sh"
+              docker run --rm -v "$PWD:$WS" -w "$WS" -e CI_COMMIT_TAG -e CI_COMMIT_SHA -e CI_WORKSPACE="$WS" \
+                --env-file "$RUNNER_TEMP/step.env" -v "$RUNNER_TEMP/step.sh:/step.sh:ro" \
+                --entrypoint /bin/sh "$img" -e /step.sh
+            fi
             echo "::endgroup::"
           done
           ls -l dist

@@ -52,23 +52,36 @@ steps:
       build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
       extra_opts: "--destination=226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker:${CI_COMMIT_TAG} --tar-path=/woodpecker/src/github.com/Les-Sherpas/sesame/dist/sesame-broker.tar"
 
-  # One tarball per platform, both built on this amd64 agent: the Dockerfile cross-compiles,
-  # so --custom-platform needs no emulation. attest-release.sh joins them in one index.
+  # One client tarball per platform, both built on this amd64 agent: the Dockerfile's build
+  # stages run on the build platform and cross-compile, the final stage only copies, so
+  # --custom-platform needs no emulation. attest-release.sh joins them in one index.
+  # The kaniko executor itself, not plugin-kaniko 2.3.5: that plugin ships kaniko v1.29.1,
+  # which ignores FROM --platform and pulls every base for the target platform (RUN then
+  # fails with "exec format error"). v1.29.3 honours it behind the two FF_KANIKO_FROM_*
+  # flags (default from v1.30.0). The debug image links /bin/sh, so commands run as usual.
   - name: sesame image amd64
-    image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
-    settings:
-      dry_run: true
-      target: sesame
-      build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
-      extra_opts: "--custom-platform=linux/amd64 --destination=public.ecr.aws/q8n4g4f2/sesame:${CI_COMMIT_TAG}-linux-amd64 --tar-path=/woodpecker/src/github.com/Les-Sherpas/sesame/dist/sesame-linux-amd64.tar"
+    image: docker.io/martizih/kaniko:v1.29.3-debug@sha256:b9229ece04c20943b9e18b01d7d9872ad65dcc633681a5109022f65b545c02a9
+    environment:
+      FF_KANIKO_FROM_PLATFORM: "true"
+      FF_KANIKO_FROM_PREDEFINED_ARGS: "true"
+    commands:
+      - >-
+        /kaniko/executor --context="$CI_WORKSPACE" --dockerfile=Dockerfile --target=sesame
+        --custom-platform=linux/amd64 --build-arg VERSION=$CI_COMMIT_TAG --build-arg REVISION=$CI_COMMIT_SHA
+        --no-push --destination=public.ecr.aws/q8n4g4f2/sesame:$CI_COMMIT_TAG-linux-amd64
+        --tar-path=dist/sesame-linux-amd64.tar
 
   - name: sesame image arm64
-    image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
-    settings:
-      dry_run: true
-      target: sesame
-      build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
-      extra_opts: "--custom-platform=linux/arm64 --destination=public.ecr.aws/q8n4g4f2/sesame:${CI_COMMIT_TAG}-linux-arm64 --tar-path=/woodpecker/src/github.com/Les-Sherpas/sesame/dist/sesame-linux-arm64.tar"
+    image: docker.io/martizih/kaniko:v1.29.3-debug@sha256:b9229ece04c20943b9e18b01d7d9872ad65dcc633681a5109022f65b545c02a9
+    environment:
+      FF_KANIKO_FROM_PLATFORM: "true"
+      FF_KANIKO_FROM_PREDEFINED_ARGS: "true"
+    commands:
+      - >-
+        /kaniko/executor --context="$CI_WORKSPACE" --dockerfile=Dockerfile --target=sesame
+        --custom-platform=linux/arm64 --build-arg VERSION=$CI_COMMIT_TAG --build-arg REVISION=$CI_COMMIT_SHA
+        --no-push --destination=public.ecr.aws/q8n4g4f2/sesame:$CI_COMMIT_TAG-linux-arm64
+        --tar-path=dist/sesame-linux-arm64.tar
 
   # Pushes the image tarballs, joins the two client platforms in one index, then signs the
   # image digests and the three binaries, and attaches their SBOMs and provenance. The
