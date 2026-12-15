@@ -179,7 +179,10 @@ to `--target` (`sesame.nodes.sherpas.com:443`) in TLS, verified against the syst
   `break_glass` has no key, a key that is not P-256 (`ecdsa-sha2-nistp256`, `sk-ecdsa-sha2-nistp256@openssh.com`),
   or a key another operator also lists;
 - an `apt_sign` grant names a static secret that is not of kind `gpg-key`, or a wildcard outside an operator;
-- a workload holds a static secret that is not read-only (below).
+- a workload holds a static secret that is neither read-only (below) nor a `workload-secret`;
+- a CI client (`ci-repo` or `ci-repo-pr`) is granted a `workload-secret`: that kind is for workloads
+  and operators only;
+- a `read-token` or a `workload-secret` declares `scopes`.
 
 **Write statics on tag or manual events only.** A client whose `handle_events` hold `push`, `cron`
 or `pull_request` may hold only read-only static secrets: a `read-token` (a random bearer token its
@@ -228,7 +231,11 @@ Callers outside the tailnet use the public listener (`PUBLIC_ADDR`, behind the c
 Issuers are declared once under `issuers:`, with an inline `jwks` (k3s:
 `kubectl get --raw /openid/v1/jwks`, updated when the cluster's signing key rotates) or a `jwks_uri`.
 A workload never holds a `*` grant and writes no protected repository; it holds a static only when
-it is read-only (a `read-token`, or a PAT whose every scope is `read:`), and never a `gpg-key`. Each identity belongs to one workload, and an
+it is read-only (a `read-token`, or a PAT whose every scope is `read:`) or a `workload-secret`, and
+never a `gpg-key`. A `workload-secret` is a random secret a team's own services share to authenticate
+one another, such as a cron or webhook header (no `scopes`). It can authorize writes on those
+services, so it is not read-only, but it is vended to the services that present or check it, which
+are workloads; a CI client is refused it. Each identity belongs to one workload, and an
 OIDC identity is its issuer and subject whatever its claims. An `aws` entry never names a role in
 `aws_roles` (the broker vends it: its sessions would prove the workload) nor the broker's IAM user
 `sesame`.

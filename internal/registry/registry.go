@@ -31,6 +31,10 @@ const (
 	// KindReadToken is a random bearer token its service accepts for reads only (the
 	// npm.sherpas.com read token): read-only by declaration, so it declares no scopes.
 	KindReadToken = "read-token"
+	// KindWorkloadSecret is a random secret a team's own services share to authenticate one
+	// another (a cron or webhook header). It can authorize writes on those services, so it is
+	// not read-only: it goes to workloads and operators, never to CI. It declares no scopes.
+	KindWorkloadSecret = "workload-secret"
 )
 
 // AppPermissions is what the GitHub App les-sherpas-woodpecker-ci (App ID 6134022)
@@ -340,9 +344,10 @@ func (r *Registry) validate() error {
 		if err := validOwner(s.Owner); err != nil {
 			return fmt.Errorf("static secret %q: %w", s.Name, err)
 		}
-		// Its kind alone makes it read-only: a scope list would suggest otherwise.
-		if s.Kind == KindReadToken && len(s.Scopes) != 0 {
-			return fmt.Errorf("static secret %q: kind %s takes no scopes", s.Name, KindReadToken)
+		// Neither kind is a GitHub token: a scope list would suggest one, or (read-token) a
+		// write scope its kind rules out.
+		if (s.Kind == KindReadToken || s.Kind == KindWorkloadSecret) && len(s.Scopes) != 0 {
+			return fmt.Errorf("static secret %q: kind %s takes no scopes", s.Name, s.Kind)
 		}
 		statics[s.Name] = s
 	}
@@ -594,11 +599,16 @@ func (c Client) validateGrant(g Grant, wild wildcards, statics map[string]Static
 		if !ok {
 			return fmt.Errorf("static secret %q is not in static_secrets", g.Static.Name)
 		}
+		// A workload-secret authenticates a team's services to one another: the services that
+		// present or check it are workloads, and a CI pipeline is neither.
+		if c.IsCI() && s.Kind == KindWorkloadSecret {
+			return fmt.Errorf("static %q is a %s: that kind is for workloads and operators only, never CI", s.Name, KindWorkloadSecret)
+		}
 		if c.Kind == KindCIRepoPR && !readOnly(s) {
 			return errors.New("a pull-request client gets only a read-scoped static secret")
 		}
-		if c.Kind == KindWorkload && !readOnly(s) {
-			return fmt.Errorf("static %q (%s) can write: a workload gets only a read-only static secret", s.Name, scopeOf(s))
+		if c.Kind == KindWorkload && !readOnly(s) && s.Kind != KindWorkloadSecret {
+			return fmt.Errorf("static %q (%s) can write: a workload gets only a read-only static secret or a %s", s.Name, scopeOf(s), KindWorkloadSecret)
 		}
 	case g.AptSign != nil:
 		if c.Kind == KindCIRepoPR {
@@ -693,7 +703,7 @@ func (r *Registry) CIGPGKeys() []error {
 // gets a second client, <repo>:publish, with handle_events [tag]. `sesame registry check`
 // refuses a registry with any; the broker refuses it with
 // REGISTRY_ENFORCE_TAG_ONLY_WRITES=true and logs it otherwise. A workload, which has no
-// handle_events, is refused any such static by Parse itself.
+// handle_events, is refused any such static but a workload-secret by Parse itself.
 func (r *Registry) TagOnlyWrites() []error {
 	var errs []error
 	for _, c := range r.Clients {
