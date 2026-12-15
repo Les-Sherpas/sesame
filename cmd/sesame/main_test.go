@@ -230,7 +230,7 @@ func TestWorkloadWhoami(t *testing.T) {
 
 func TestAptSign(t *testing.T) {
 	var s seen
-	env := map[string]string{"SESAME_URL": broker(t, &s).URL, "SESAME_HANDLE": "bh_mimic"}
+	env := map[string]string{"SESAME_URL": broker(t, &s).URL, "SESAME_HANDLE": "bh_mimic", "CI_COMMIT_TAG": "proxyd-v1.2.3", "CI_COMMIT_SHA": strings.Repeat("a", 40)}
 	dir := t.TempDir()
 	rel := filepath.Join(dir, "Release")
 	os.WriteFile(rel, []byte("Suite: mimic\n"), 0o644)
@@ -242,6 +242,12 @@ func TestAptSign(t *testing.T) {
 	}
 	if got, _ := base64.StdEncoding.DecodeString(s.body["release"].(string)); string(got) != "Suite: mimic\n" {
 		t.Fatalf("sent release %q", got)
+	}
+	if s.body["tag"] != "proxyd-v1.2.3" || s.body["commit"] != strings.Repeat("a", 40) {
+		t.Fatalf("the pipeline's tag and commit were not sent: %v", s.body)
+	}
+	if code, _, _ := sesame(t, map[string]string{"SESAME_URL": env["SESAME_URL"], "SESAME_HANDLE": "bh_mimic"}, "apt-sign", "apt-signing-key", "--release", rel, "--inrelease", in+"x", "--release-gpg", det+"x"); code == 0 {
+		t.Fatal("apt-sign outside a tag pipeline sent a request")
 	}
 	if b, _ := os.ReadFile(in); string(b) != "-----BEGIN PGP SIGNED MESSAGE-----\nIN" {
 		t.Fatalf("InRelease = %q", b)

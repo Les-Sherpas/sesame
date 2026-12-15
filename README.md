@@ -67,18 +67,47 @@ the pipeline never receives. A client gets it with an `apt_sign` grant naming th
 it may sign; the `Release` file's `Suite` and `Codename` (those present) must all be among them.
 
 ```yaml
+  - name: mimic:publish
+    kind: ci-repo
+    handle_events: [tag]      # required: see below
+    allow:
       - apt_sign: { key: apt-signing-key, suites: [mimic] }
 ```
 
 ```bash
+# in a tag pipeline: --tag and --commit default to $CI_COMMIT_TAG and $CI_COMMIT_SHA
 sesame apt-sign apt-signing-key --release dists/mimic/Release \
   --inrelease dists/mimic/InRelease --release-gpg dists/mimic/Release.gpg
 ```
 
 It writes both files or neither: `InRelease` clearsigned and `Release.gpg` detached, both armored
-SHA-512 signatures that `gpgv` and `sqv` accept (`POST /v1/apt/sign {"key", "release": <base64>}` →
-`{"inrelease", "release_gpg", "fingerprint", "suite"}`). Consumers pin the public key and check the
-fingerprint. The audit line holds the suite and the SHA-256 of the signed `Release`.
+SHA-512 signatures that `gpgv` and `sqv` accept (`POST /v1/apt/sign {"key", "release": <base64>, "repo", "tag", "commit"}` →
+`{"inrelease", "release_gpg", "fingerprint", "suite", "repo", "tag", "commit"}`). Consumers pin the public key and check the fingerprint.
+
+### Trust chain: who can make a host install a package
+
+Every Sherpas server installs from apt.sherpas.com as root (unattended-upgrades on `origin=Les Sherpas`,
+`state: latest`, the `overlord-upgrade` queue), so a signature on a `Release` is root on every host.
+The broker therefore signs only a release that was reviewed:
+
+1. **Reviewed commit.** The commit is on the repository's default branch, and an active ruleset
+   requires a pull request on it (`pull_request` among `GET /repos/{r}/rules/branches/{b}`). A commit
+   that is not an ancestor of the branch head, or a branch anyone can push to, is refused.
+2. **Tagged.** The request names `tag` (`v1.2.3` or `<name>-v1.2.3`) and `commit`; GitHub must show that tag
+   pointing at that commit (annotated tags are followed). The broker reads GitHub itself with a
+   `contents: read` installation token; it trusts nothing the pipeline claims.
+3. **Tag pipelines only.** An `apt_sign` grant is valid only on a CI client whose `handle_events` is exactly `[tag]`
+   (`registry.Parse` refuses anything else), so a manual, push or cron pipeline on any branch holds no
+   handle that signs. A CI client signs for its own repository only (`repo` is its name or omitted).
+4. **Audited.** Every request, granted or refused, is an audit line with `repo`, `tag`, `commit`,
+   `suite`, `release_sha256`, and, once signed, the key `fingerprint` and the branch head it was checked against.
+5. **No key in CI.** `sesame registry check` refuses a CI client holding the `gpg-key` static itself.
+
+What the broker does not check is the content of the `Release`: it binds the signature to a reviewed tag of
+the repository, not the package digests to that commit's build. Whoever can merge to a protected branch and
+push a tag of an allowlisted repository can still publish; the PR review and the tag ruleset of that
+repository are the remaining gates (GitHub settings, not this broker). Signing the package digests of an
+attested build (SLSA L3) is the longer-term fix.
 
 ## Signed material
 

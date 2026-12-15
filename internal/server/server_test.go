@@ -60,6 +60,17 @@ type fakeGitHub struct {
 	repo  string
 	perms map[string]string
 	err   error
+	// releaseErr, when set, is what VerifyRelease answers; releaseArgs is its last call.
+	releaseErr  error
+	releaseArgs []string
+}
+
+func (f *fakeGitHub) VerifyRelease(_ context.Context, _ *rsa.PrivateKey, repo, tag, commit string) (*github.Release, error) {
+	f.releaseArgs = []string{repo, tag, commit}
+	if f.releaseErr != nil {
+		return nil, f.releaseErr
+	}
+	return &github.Release{Repo: repo, Tag: tag, Commit: commit, Branch: "main", BranchHead: "b"}, nil
 }
 
 func (f *fakeGitHub) Mint(_ context.Context, _ *rsa.PrivateKey, repo string, perms map[string]string) (*github.Token, error) {

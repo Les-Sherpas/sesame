@@ -22,6 +22,7 @@ import (
 
 	"github.com/Les-Sherpas/sesame/internal/audit"
 	"github.com/Les-Sherpas/sesame/internal/client"
+	"github.com/Les-Sherpas/sesame/internal/github"
 	"github.com/Les-Sherpas/sesame/internal/material"
 	"github.com/Les-Sherpas/sesame/internal/registry"
 	"github.com/Les-Sherpas/sesame/internal/stepup"
@@ -194,15 +195,17 @@ func aptKey(t *testing.T) *openpgp.Entity {
 	return e
 }
 
+const aptCommit = "0123456789abcdef0123456789abcdef01234567"
+
 func aptBody(key, release string) string {
-	b, _ := json.Marshal(map[string]any{"key": key, "release": []byte(release)})
+	b, _ := json.Marshal(map[string]any{"key": key, "release": []byte(release), "tag": "proxyd-v1.2.3", "commit": aptCommit})
 	return string(b)
 }
 
 func TestAptSign(t *testing.T) {
 	key := aptKey(t)
 	_, pub := newStepUpKey(t)
-	s, _, _, logs := p2Setup(t, pub, key)
+	s, gh, _, logs := p2Setup(t, pub, key)
 	release := "Origin: apt.sherpas.com\nSuite: mimic\nCodename: mimic\nComponents: main\n"
 	rec := do(s, "POST", "/v1/apt/sign", woodpecker, "bh_mimic", aptBody("apt-signing-key", release))
 	if rec.Code != 200 {
@@ -238,6 +241,12 @@ func TestAptSign(t *testing.T) {
 	if strings.Contains(logs.String(), "BEGIN PGP") {
 		t.Fatal("the audit log holds signature material")
 	}
+	if want := []string{"mimic", "proxyd-v1.2.3", aptCommit}; !slices.Equal(gh.releaseArgs, want) {
+		t.Fatalf("verified release %v, want %v", gh.releaseArgs, want)
+	}
+	if e.Scope["repo"] != "mimic" || e.Scope["tag"] != "proxyd-v1.2.3" || e.Scope["commit"] != aptCommit || e.Scope["fingerprint"] == "" {
+		t.Fatalf("audit scope lacks the release: %+v", e.Scope)
+	}
 
 	cases := map[string]struct {
 		body   string
@@ -253,6 +262,28 @@ func TestAptSign(t *testing.T) {
 		if rec := do(s, "POST", "/v1/apt/sign", woodpecker, "bh_mimic", tc.body); rec.Code != tc.status {
 			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
 		}
+	}
+	// A release GitHub does not vouch for is never signed, and is audited as a refusal.
+	gh.releaseErr = &github.ReleaseRefusal{Reason: "commit is not on main"}
+	if rec := do(s, "POST", "/v1/apt/sign", woodpecker, "bh_mimic", aptBody("apt-signing-key", release)); rec.Code != 403 || strings.Contains(rec.Body.String(), "BEGIN PGP") {
+		t.Fatalf("unverified release: %d %s", rec.Code, rec.Body)
+	}
+	if e := lastEvent(t, logs); e.Event != "deny" || e.Scope["commit"] != aptCommit {
+		t.Fatalf("audit = %+v", e)
+	}
+	gh.releaseErr = errors.New("github down")
+	if rec := do(s, "POST", "/v1/apt/sign", woodpecker, "bh_mimic", aptBody("apt-signing-key", release)); rec.Code != 502 {
+		t.Fatalf("github down: %d %s", rec.Code, rec.Body)
+	}
+	gh.releaseErr = nil
+	// Another repository's release, and a request naming no release.
+	other, _ := json.Marshal(map[string]any{"key": "apt-signing-key", "release": []byte(release), "repo": "overlord", "tag": "v1.0.0", "commit": aptCommit})
+	if rec := do(s, "POST", "/v1/apt/sign", woodpecker, "bh_mimic", string(other)); rec.Code != 403 {
+		t.Fatalf("foreign repo: %d %s", rec.Code, rec.Body)
+	}
+	bare, _ := json.Marshal(map[string]any{"key": "apt-signing-key", "release": []byte(release)})
+	if rec := do(s, "POST", "/v1/apt/sign", woodpecker, "bh_mimic", string(bare)); rec.Code != 400 {
+		t.Fatalf("no release named: %d %s", rec.Code, rec.Body)
 	}
 	// The static stays unvended: apt_sign is no static grant.
 	if rec := do(s, "GET", "/v1/secret/apt-signing-key", woodpecker, "bh_mimic", ""); rec.Code != 403 {
@@ -355,7 +386,7 @@ func TestClientRoundTrip(t *testing.T) {
 
 	from = woodpecker
 	ci := &client.Client{BaseURL: srv.URL, HTTP: srv.Client(), Handle: "bh_mimic"}
-	sig, err := ci.AptSign(context.Background(), "apt-signing-key", []byte("Suite: mimic\n"))
+	sig, err := ci.AptSign(context.Background(), "apt-signing-key", "", "v1.2.3", strings.Repeat("a", 40), []byte("Suite: mimic\n"))
 	if err != nil || !strings.HasPrefix(sig.InRelease, "-----BEGIN PGP SIGNED MESSAGE-----") || sig.Suite != "mimic" {
 		t.Fatalf("apt sign: %+v, %v", sig, err)
 	}
