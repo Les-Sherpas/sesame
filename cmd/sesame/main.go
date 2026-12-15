@@ -20,9 +20,12 @@ var version, commit = "dev", "unknown"
 const usage = `usage:
   sesame mint <repo> [--perm name=read|write]...
   sesame aws <role> [--export] [--duration seconds]
+  sesame ecr-login <role> [--public] [--password-only]
+     (AWS:<password> for the role's ECR registry, eu-west-3 or with --public public.ecr.aws;
+      --password-only for crane/docker login -u AWS --password-stdin)
   sesame get <static-name>
   sesame apt-sign <key> --release <path> --inrelease <out> --release-gpg <out>
-     (mint, aws, get and apt-sign take --break-glass: an operator's step-up, see README)
+     (mint, aws, ecr-login, get and apt-sign take --break-glass: an operator's step-up, see README)
   sesame whoami
   sesame keygen <private-key-file>
   sesame ls [--registry path]
@@ -53,7 +56,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	}
 	var err error
 	switch args[0] {
-	case "mint", "aws", "get", "apt-sign", "whoami":
+	case "mint", "aws", "ecr-login", "get", "apt-sign", "whoami":
 		var c *client.Client
 		if c, err = client.FromEnv(getenv); err == nil {
 			err = brokerCommand(ctx, c, args, getenv, stdout)
@@ -91,6 +94,8 @@ func brokerCommand(ctx context.Context, c *client.Client, args []string, getenv 
 		return cmdMint(ctx, c, args[1:], getenv, stdout)
 	case "aws":
 		return cmdAWS(ctx, c, args[1:], getenv, stdout)
+	case "ecr-login":
+		return cmdECRLogin(ctx, c, args[1:], getenv, stdout)
 	case "get":
 		return cmdGet(ctx, c, args[1:], getenv, stdout)
 	case "apt-sign":

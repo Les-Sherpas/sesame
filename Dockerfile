@@ -34,8 +34,8 @@ USER 65532:65532
 ENTRYPOINT ["/sesame-broker"]
 
 # busybox, not distroless: a Woodpecker step runs `commands` through a shell. No USER: a
-# Woodpecker step cannot choose its user and writes to the root-owned workspace (the
-# release copies the binary there), so the image keeps root and the one long-lived
+# Woodpecker step cannot choose its user and writes to the root-owned workspace (CI steps
+# copy the binary there), so the image keeps root and the one long-lived
 # container, `sesame proxy` on the CI hosts, runs as 65532 with every capability dropped
 # and a read-only root (sherpas-infrastructure docs/woodpecker-linux-agents/sesame-proxy-compose.yml).
 FROM busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec AS sesame

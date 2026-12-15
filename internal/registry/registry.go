@@ -28,6 +28,9 @@ const (
 	KindGPGKey = "gpg-key"
 	// KindClassicPAT is a GitHub classic personal access token; its scopes are declared.
 	KindClassicPAT = "github-pat-classic"
+	// KindReadToken is a random bearer token its service accepts for reads only (the
+	// npm.sherpas.com read token): read-only by declaration, so it declares no scopes.
+	KindReadToken = "read-token"
 )
 
 // AppPermissions is what the GitHub App les-sherpas-woodpecker-ci (App ID 6134022)
@@ -337,6 +340,10 @@ func (r *Registry) validate() error {
 		if err := validOwner(s.Owner); err != nil {
 			return fmt.Errorf("static secret %q: %w", s.Name, err)
 		}
+		// Its kind alone makes it read-only: a scope list would suggest otherwise.
+		if s.Kind == KindReadToken && len(s.Scopes) != 0 {
+			return fmt.Errorf("static secret %q: kind %s takes no scopes", s.Name, KindReadToken)
+		}
 		statics[s.Name] = s
 	}
 	roles := map[string]bool{}
@@ -629,9 +636,12 @@ func (c Client) releasesItself(repo string) bool {
 	return c.Kind == KindCIRepo && c.Name == repo && slices.Equal(c.HandleEvents, []string{"tag"})
 }
 
-// readOnly holds for a static secret that provably cannot write: a classic PAT whose
-// every scope is in readScopes. Every other kind, known or not, may write.
+// readOnly holds for a static secret that provably cannot write: a read-token, or a
+// classic PAT whose every scope is in readScopes. Every other kind, known or not, may write.
 func readOnly(s StaticSecret) bool {
+	if s.Kind == KindReadToken {
+		return true
+	}
 	if s.Kind != KindClassicPAT || len(s.Scopes) == 0 {
 		return false
 	}

@@ -1,12 +1,13 @@
-# A v* tag publishes ghcr.io/les-sherpas/sesame-broker (private), ghcr.io/les-sherpas/sesame
-# (public) and the sesame-darwin-arm64 release asset the macOS golden image bakes in, each
-# signed with the release key and carrying a signed SBOM and SLSA provenance
-# (scripts/attest-release.sh; consumers check them with scripts/verify-release.sh).
+# A v* tag publishes 226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker (private),
+# public.ecr.aws/q8n4g4f2/sesame (public) and the sesame-darwin-arm64 release asset the
+# macOS golden image bakes in, each signed with the release key and carrying a signed SBOM
+# and SLSA provenance (scripts/attest-release.sh; consumers check them with
+# scripts/verify-release.sh).
 # Kaniko, not buildx: buildx's plugin runs privileged (see sherpas-flock .woodpecker/image.yaml).
 # Credentials come from the credential broker (client sesame, secret sesame_client, exposed on
-# tag events only) in the two steps that use them: a ghcr.io write PAT (static
-# sesame-packages-write, used by this release alone), the AWS role sesame-signer (kms:Sign
-# on alias/sesame-release-signing) and a contents=write token for the release.
+# tag events only) in the two steps that use them: the AWS role image-push-sesame (push to
+# those two ECR repositories alone, through `sesame ecr-login`), the AWS role sesame-signer
+# (kms:Sign on alias/sesame-release-signing) and a contents=write token for the release.
 when:
   - event: tag
     ref: refs/tags/v*
@@ -16,17 +17,24 @@ labels:
 
 # Credentials never touch the workspace or a log: kaniko builds each image to a tarball
 # without pushing (it needs no credential: every base image is public), and the attest
-# step, which alone holds the ghcr.io write PAT (in its own container's temporary
+# step, which alone holds the registry passwords (in its own container's temporary
 # DOCKER_CONFIG), pushes the tarballs, signs the digests crane push returned and attaches
-# the SBOMs and provenance. No step prints a fetched credential: tokens go through pipes
-# and environment variables only, and nothing here runs with `set -x` (Woodpecker masks
-# its own secrets, not values fetched from the broker at run time).
+# the SBOMs and provenance. No step prints a fetched credential: tokens go through pipes,
+# files in that temporary directory and environment variables only, and nothing here runs
+# with `set -x` (Woodpecker masks its own secrets, not values fetched from the broker at run time).
 steps:
-  - name: sesame
-    image: ghcr.io/les-sherpas/sesame@sha256:079106a3c0a67341c0f320b150f67b3090f470ff0231f0321cc2e94d54afed2c
+  # The broker client is built from this tag's source, not taken from a previous release's
+  # image: `sesame ecr-login` first ships in this release, and the pipeline then pulls no
+  # image of its own to publish one.
+  - name: binaries
+    image: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+    environment:
+      GOTOOLCHAIN: local
     commands:
       - mkdir -p .sesame dist
-      - cp /usr/local/bin/sesame .sesame/sesame
+      - CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$CI_COMMIT_TAG -X main.commit=$CI_COMMIT_SHA" -o .sesame/sesame ./cmd/sesame
+      - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=$CI_COMMIT_TAG -X main.commit=$CI_COMMIT_SHA" -o dist/sesame-darwin-arm64 ./cmd/sesame
+      - (cd dist && sha256sum sesame-darwin-arm64 > SHA256SUMS && cat SHA256SUMS)
 
   # --tar-path is the workspace written out: Woodpecker substitutes the CI_COMMIT_* variables in
   # plugin settings but not CI_WORKSPACE, which came out empty (/dist/…, "no such file or
@@ -39,7 +47,7 @@ steps:
       dry_run: true
       target: broker
       build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
-      extra_opts: "--destination=ghcr.io/les-sherpas/sesame-broker:${CI_COMMIT_TAG} --tar-path=/woodpecker/src/github.com/Les-Sherpas/sesame/dist/sesame-broker.tar"
+      extra_opts: "--destination=226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker:${CI_COMMIT_TAG} --tar-path=/woodpecker/src/github.com/Les-Sherpas/sesame/dist/sesame-broker.tar"
 
   - name: sesame image
     image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
@@ -47,15 +55,7 @@ steps:
       dry_run: true
       target: sesame
       build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
-      extra_opts: "--destination=ghcr.io/les-sherpas/sesame:${CI_COMMIT_TAG} --tar-path=/woodpecker/src/github.com/Les-Sherpas/sesame/dist/sesame.tar"
-
-  - name: darwin binary
-    image: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
-    environment:
-      GOTOOLCHAIN: local
-    commands:
-      - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=$CI_COMMIT_TAG -X main.commit=$CI_COMMIT_SHA" -o dist/sesame-darwin-arm64 ./cmd/sesame
-      - (cd dist && sha256sum sesame-darwin-arm64 > SHA256SUMS && cat SHA256SUMS)
+      extra_opts: "--destination=public.ecr.aws/q8n4g4f2/sesame:${CI_COMMIT_TAG} --tar-path=/woodpecker/src/github.com/Les-Sherpas/sesame/dist/sesame.tar"
 
   # Pushes both image tarballs, then signs the two digests and the darwin binary, and
   # attaches their SBOMs and provenance. The registry login and the AWS credentials stay
@@ -74,10 +74,12 @@ steps:
       - scripts/install-release-tools.sh "$TOOLS_DIR"
       - export DOCKER_CONFIG="$(mktemp -d)"
       # Through a file, not a pipe: sh has no pipefail, and a failed get logged crane in with
-      # an empty password, which only failed later at the push.
-      - ./.sesame/sesame get sesame-packages-write > "$DOCKER_CONFIG/pat"
-      - '"$TOOLS_DIR/crane" auth login ghcr.io -u loup-peluso --password-stdin < "$DOCKER_CONFIG/pat"'
-      - rm -f "$DOCKER_CONFIG/pat"
+      # an empty password, which only failed later at the push. ECR passwords last 12 hours.
+      - ./.sesame/sesame ecr-login image-push-sesame --password-only > "$DOCKER_CONFIG/ecr"
+      - '"$TOOLS_DIR/crane" auth login 226016658082.dkr.ecr.eu-west-3.amazonaws.com -u AWS --password-stdin < "$DOCKER_CONFIG/ecr"'
+      - ./.sesame/sesame ecr-login image-push-sesame --public --password-only > "$DOCKER_CONFIG/ecr"
+      - '"$TOOLS_DIR/crane" auth login public.ecr.aws -u AWS --password-stdin < "$DOCKER_CONFIG/ecr"'
+      - rm -f "$DOCKER_CONFIG/ecr"
       - creds="$(./.sesame/sesame aws sesame-signer --duration 900 --export)"
       - eval "$creds"
       - unset SESAME_HANDLE creds
@@ -95,7 +97,7 @@ steps:
       - unset SESAME_HANDLE
       - >-
         GH_TOKEN=$token gh release create "$CI_COMMIT_TAG" --repo Les-Sherpas/sesame --title "$CI_COMMIT_TAG"
-        --notes "sesame-darwin-arm64 for the macOS golden image; images ghcr.io/les-sherpas/sesame and sesame-broker at this tag (digests in IMAGES). Verify before pinning: scripts/verify-release.sh."
+        --notes "sesame-darwin-arm64 for the macOS golden image; images public.ecr.aws/q8n4g4f2/sesame and 226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker at this tag (digests in IMAGES). Verify before pinning: scripts/verify-release.sh."
         dist/sesame-darwin-arm64 dist/SHA256SUMS dist/IMAGES
         dist/sesame-darwin-arm64.sigstore.json dist/sesame-darwin-arm64.sbom.sigstore.json
         dist/sesame-darwin-arm64.provenance.sigstore.json dist/sesame-darwin-arm64.spdx.json

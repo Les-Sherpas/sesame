@@ -21,6 +21,7 @@ static_secrets:
   - { name: gpg,            kind: gpg-key,                                                        owner: o, rotate_by: 2027-06-01 }
   - { name: unknown-read,   kind: npm-token,          scopes: [read:packages],                    owner: o, rotate_by: 2027-06-01 }
   - { name: signing,        kind: signing-identity,                                               owner: o, rotate_by: 2027-06-01 }
+  - { name: npm-read,       kind: read-token,                                                     owner: o, rotate_by: 2027-06-01 }
 clients:
 `
 
@@ -45,6 +46,8 @@ func TestTagOnlyWrites(t *testing.T) {
 		{"push gpg-key", "push", "gpg", true},
 		{"push unknown kind with a read scope", "push", "unknown-read", true},
 		{"push signing identity", "push", "signing", true},
+		{"push read-token", "push", "npm-read", false},
+		{"cron read-token", "cron", "npm-read", false},
 		{"tag write:packages", "tag", "pat-write", false},
 		{"tag and manual gpg-key", "tag, manual", "gpg", false},
 		{"manual repo", "manual", "pat-repo", false},
@@ -87,7 +90,7 @@ func TestTagOnlyWritesPullRequestClient(t *testing.T) {
 		}
 	}
 	r, err := Parse([]byte(statics + `
-  - { name: app:pr, kind: ci-repo-pr, handle_events: [pull_request], allow: [ { static: { name: pat-read } } ] }`))
+  - { name: app:pr, kind: ci-repo-pr, handle_events: [pull_request], allow: [ { static: { name: pat-read } }, { static: { name: npm-read } } ] }`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +159,7 @@ func TestWorkloadHoldsReadOnlyStaticsOnly(t *testing.T) {
 			t.Errorf("%s: err = %v", static, err)
 		}
 	}
-	for _, static := range []string{"pat-read", "pat-read-all"} {
+	for _, static := range []string{"pat-read", "pat-read-all", "npm-read"} {
 		if _, err := Parse([]byte(workload(static))); err != nil {
 			t.Errorf("%s: %v", static, err)
 		}

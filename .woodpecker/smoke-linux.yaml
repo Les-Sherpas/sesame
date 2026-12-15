@@ -19,7 +19,7 @@ labels:
 
 steps:
   - name: sesame
-    image: ghcr.io/les-sherpas/sesame@sha256:079106a3c0a67341c0f320b150f67b3090f470ff0231f0321cc2e94d54afed2c
+    image: public.ecr.aws/q8n4g4f2/sesame@sha256:079106a3c0a67341c0f320b150f67b3090f470ff0231f0321cc2e94d54afed2c
     commands:
       - mkdir -p .sesame && cp /usr/local/bin/sesame .sesame/sesame
 
