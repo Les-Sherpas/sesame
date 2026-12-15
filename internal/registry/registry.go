@@ -79,6 +79,9 @@ type Client struct {
 	Kind           string `yaml:"kind"`
 	Owner          string `yaml:"owner"`
 	HeadscaleLogin string `yaml:"headscale_login"`
+	// Role, for an operator only, is a preset of grants (roles.go) that Parse puts in front
+	// of Allow and BreakGlass.Allow.
+	Role string `yaml:"role"`
 	// NodeKeys pins an operator to its devices: the broker admits the operator only
 	// from a node whose key is listed. An operator with none is refused.
 	NodeKeys     []string `yaml:"node_keys"`
@@ -92,6 +95,9 @@ type Client struct {
 	// BreakGlass, for an operator only, adds its grants to a request signed with one of
 	// its step-up keys (internal/stepup).
 	BreakGlass *BreakGlass `yaml:"break_glass"`
+	// presetAllow and presetBreakGlass count the leading grants of Allow and
+	// BreakGlass.Allow that Role put there.
+	presetAllow, presetBreakGlass int
 }
 
 type BreakGlass struct {
@@ -166,6 +172,11 @@ func Parse(b []byte) (*Registry, error) {
 	for i := range r.AWSRoles {
 		if r.AWSRoles[i].MaxSessionSeconds == 0 {
 			r.AWSRoles[i].MaxSessionSeconds = 3600
+		}
+	}
+	for i := range r.Clients {
+		if err := r.Clients[i].expandRole(); err != nil {
+			return nil, fmt.Errorf("registry: client %q: %w", r.Clients[i].Name, err)
 		}
 	}
 	if err := r.validate(); err != nil {
@@ -244,7 +255,10 @@ func (r *Registry) Warnings() []string {
 		}
 	}
 	for _, c := range r.Clients {
-		if c.Kind != KindOperator || c.BreakGlass != nil {
+		out = append(out, c.roleDuplicates()...)
+	}
+	for _, c := range r.Clients {
+		if c.Kind != KindOperator || c.BreakGlass != nil || c.Role != "" {
 			continue
 		}
 		for i, g := range c.Allow {
@@ -488,10 +502,10 @@ func (c Client) validate(statics map[string]StaticSecret, roles map[string]bool)
 	}
 	daily := noWildcard
 	if operator {
-		// An operator without break_glass keeps today's wildcards (Warnings reports them)
-		// until every registry has moved them behind a step-up.
+		// An operator without break_glass or role keeps today's wildcards (Warnings
+		// reports them) until every registry has moved them behind a step-up.
 		daily = anyWildcard
-		if c.BreakGlass != nil {
+		if c.BreakGlass != nil || c.Role != "" {
 			daily = readWildcard
 		}
 	}
