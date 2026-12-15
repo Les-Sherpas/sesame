@@ -4,8 +4,10 @@ Scope: `Les-Sherpas/sesame` before its visibility goes from private to public (L
 and its CI's move from Woodpecker to GitHub Actions. Read-only on the repository's history and settings;
 the fixes below land in the pull request that adds this report.
 
-**Verdict: no secret anywhere in the history; nothing to rotate.** Three findings need Loup's decision before
-the flip (F1 history, L licence, S1–S3 settings); everything else is fixed at HEAD or accepted with its reason.
+**Verdict: no secret anywhere in the history; nothing to rotate.** Loup's decisions (15 Dec): F1 accepted, no
+history rewrite; licence MIT (`LICENSE`, "Copyright (c) 2026 Les Sherpas"); the main session applies S1–S5 at the
+flip and turns off Woodpecker's pull-request pipelines for sesame first, so no fork pull request reaches its agents.
+Everything else is fixed at HEAD or accepted with its reason.
 
 ## Method
 
@@ -33,7 +35,7 @@ log. Repository and organisation Actions secrets: 0; Dependabot secrets: 0; depl
 
 | # | Finding | Where (file, commits) | What to do | Status |
 |---|---|---|---|---|
-| F1 | A verbatim copy of the live credential registry (`machine-credentials.yaml` of 2026-12-14): every CI client and its grants, the AWS role names, SSM paths of the broker's root material, 7 1Password item IDs, Loup's two device node keys and device names, the Les Sherpas Apple team ID `2A799699M5` and Loup's Apple Development certificate (`J7X92RUMDZ`), Woodpecker agent names. Not a credential (an item ID needs the 1Password account; a node key is public; the registry is a grant list), but a map of the credential estate. | `internal/registry/testdata/live-2026-12-14.yaml`, added in `d83a039`, merged in `6fc4f96` (#13); in every commit since | HEAD: item IDs, node keys and signing identities replaced by placeholders (this PR); the tests pin only the tag-only-writes faults, which are unchanged. History keeps the original: rewriting it is **Loup's call** (`git filter-repo` on that path, then force-push every branch and tag, which re-points the signed `v*` tags). Recommendation: accept; nothing in it opens anything. | fixed at HEAD; history: decision |
+| F1 | A verbatim copy of the live credential registry (`machine-credentials.yaml` of 2026-12-14): every CI client and its grants, the AWS role names, SSM paths of the broker's root material, 7 1Password item IDs, Loup's two device node keys and device names, the Les Sherpas Apple team ID `2A799699M5` and Loup's Apple Development certificate (`J7X92RUMDZ`), Woodpecker agent names. Not a credential (an item ID needs the 1Password account; a node key is public; the registry is a grant list), but a map of the credential estate. | `internal/registry/testdata/live-2026-12-14.yaml`, added in `d83a039`, merged in `6fc4f96` (#13); in every commit since | HEAD: item IDs, node keys and signing identities replaced by placeholders (this PR); the tests pin only the tag-only-writes faults, which are unchanged. History keeps the original: rewriting it is **Loup's call** (`git filter-repo` on that path, then force-push every branch and tag, which re-points the signed `v*` tags). Recommendation: accept; nothing in it opens anything. | fixed at HEAD; history accepted (Loup) |
 | F2 | AWS account ID `226016658082`, region `eu-west-3`, the private ECR repository `sesame-broker`, ECR Public alias `q8n4g4f2`, role and KMS alias names (`sesame-signer`, `image-push-sesame`, `alias/sesame-release-signing`, `alias/sesame-material-signing`, `alias/sherpas-sesame`), SSM prefix `/sherpas/sesame/`, ARNs in tests | `cmd/sesame-broker/main.go:297` (default `AWS_ACCOUNT_ID`), `README.md`, `scripts/*.sh`, `.woodpecker/release.yaml`, tests, `docs/plans`; since the first commits | Accept. AWS does not treat account IDs as secret; every action needs IAM credentials. The release destinations and the verify commands consumers run need these names. | accepted |
 | F3 | Production hostnames: `sesame.nodes.sherpas.com` (MagicDNS, tailnet-only), `sesame.sherpas.com` (public listener), `headscale.sherpas.com`, `ci.sherpas.com`, `apt.sherpas.com`, `npm.sherpas.com`; tailnet ranges and the CI bridge address `172.17.0.1:1055` | `internal/client/client.go:26`, `cmd/sesame/proxy.go:32-34`, `cmd/sesame/admin.go:63`, `README.md`, tests | Accept. All are in public DNS or reachable only inside the tailnet; they are the client's defaults. The broker's security never depends on them being unknown (D1). | accepted |
 | F4 | A builder's public IPv4 (`188.34.136.240`, "r3") and the agent hostnames `builder-machine-r1/r2` | `.woodpecker/smoke-linux.yaml:13`, added in `2fc7abc` | IP removed at HEAD (this PR). The whole file goes with `.woodpecker/` once GitHub Actions publishes. History keeps it: accept. | fixed at HEAD |
@@ -76,9 +78,10 @@ Nothing to change.
 | — | Actions `sha_pinning_required` | on | keep |
 | — | Tag ruleset `v*` (creation, update, deletion; org-admin bypass) | on | keep |
 
-### Licence (L) — Loup's decision
+### Licence (L) — decided: MIT
 
-The repository has no licence: public, it would be readable but not reusable ("all rights reserved").
+Before this report the repository had no licence: public, it would have been readable but not reusable ("all
+rights reserved"). Options weighed:
 
 | Option | Effect | Fits |
 |---|---|---|
@@ -87,8 +90,8 @@ The repository has no licence: public, it would be readable but not reusable ("a
 | Apache-2.0 | permissive with an explicit patent grant and a NOTICE requirement | security tooling others may embed |
 | AGPL-3.0 | copyleft, including network use | if derivatives running as a service must publish their changes |
 
-Recommendation: **MIT**, as Overlord, unless Loup wants a patent grant (then Apache-2.0). Add `LICENSE` at the root
-in the same PR as the flip.
+Loup chose **MIT**, as Overlord: `LICENSE` at the root, `"license": "MIT"` in `web/package.json`, and the
+`org.opencontainers.image.licenses=MIT` label on both images.
 
 ## CI move (state at this report)
 
