@@ -28,7 +28,8 @@ jobs:
           yq '.steps[] | select(.name == "binaries") | .commands[]' .woodpecker/release.yaml > "$RUNNER_TEMP/binaries.sh"
           cat "$RUNNER_TEMP/binaries.sh"
           docker run --rm -v "$PWD:$WS" -w "$WS" -e GOTOOLCHAIN=local -e CI_COMMIT_TAG -e CI_COMMIT_SHA \
-            -v "$RUNNER_TEMP/binaries.sh:/binaries.sh:ro" "$img" sh -e /binaries.sh
+            -v "$RUNNER_TEMP/binaries.sh:/binaries.sh:ro" "$img" \
+            sh -ec 'git config --global --add safe.directory "*" && sh -e /binaries.sh'
       - name: images (release.yaml kaniko steps)
         run: |
           export CI_COMMIT_SHA=$GITHUB_SHA
