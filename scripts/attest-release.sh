@@ -22,7 +22,7 @@ set -euo pipefail
 # The broker is private (ECR, eu-west-3); the client is public (ECR Public): CI steps and the
 # CI hosts pull it without a credential.
 BROKER_IMAGE=${BROKER_IMAGE:-226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker}
-SESAME_IMAGE=${SESAME_IMAGE:-public.ecr.aws/les-sherpas/sesame}
+SESAME_IMAGE=${SESAME_IMAGE:-public.ecr.aws/q8n4g4f2/sesame}
 DIST=${DIST:-dist}
 SOURCE_REPO=https://github.com/Les-Sherpas/sesame
 export PATH="$TOOLS_DIR:$PATH"

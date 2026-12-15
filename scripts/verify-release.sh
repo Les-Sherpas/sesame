@@ -3,7 +3,7 @@
 # an image digest (gitops, infrastructure, a .woodpecker step) or the darwin asset (the
 # macOS golden image).
 #
-#   scripts/verify-release.sh image public.ecr.aws/les-sherpas/sesame@sha256:<digest> [v<tag>]
+#   scripts/verify-release.sh image public.ecr.aws/q8n4g4f2/sesame@sha256:<digest> [v<tag>]
 #   scripts/verify-release.sh darwin v<tag> [dir]
 #
 # image:  the digest is signed by the release key, and carries a signed SLSA provenance
@@ -46,7 +46,7 @@ check_provenance() {
 case ${1:-} in
 image)
 	ref=${2:-}
-	[[ $ref == "${SESAME_IMAGE:-public.ecr.aws/les-sherpas/sesame}"@sha256:* || $ref == "${BROKER_IMAGE:-226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker}"@sha256:* ]] || usage
+	[[ $ref == "${SESAME_IMAGE:-public.ecr.aws/q8n4g4f2/sesame}"@sha256:* || $ref == "${BROKER_IMAGE:-226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker}"@sha256:* ]] || usage
 	[[ $ref =~ @sha256:[0-9a-f]{64}$ ]] || usage
 	cosign verify "${verify[@]}" "$ref" >/dev/null
 	echo "signature: ok"

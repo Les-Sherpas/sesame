@@ -178,7 +178,7 @@ sesame mint homebrew-tap --perm contents=write    # prints a 1 h token
 ```
 
 Images: `226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker` (private) and
-`public.ecr.aws/les-sherpas/sesame` (public), both pinned by digest by their consumers. A `v*` tag
+`public.ecr.aws/q8n4g4f2/sesame` (public), both pinned by digest by their consumers. A `v*` tag
 publishes them and the `sesame-darwin-arm64` release asset.
 
 ## Workload access
@@ -228,7 +228,7 @@ public key is `cosign.pub`. Nothing is written to the public transparency log.
 **Before taking a new pin**, of an image digest or of the darwin asset, run (cosign v3, jq, gh):
 
 ```bash
-scripts/verify-release.sh image public.ecr.aws/les-sherpas/sesame@sha256:<digest> v<tag>
+scripts/verify-release.sh image public.ecr.aws/q8n4g4f2/sesame@sha256:<digest> v<tag>
 scripts/verify-release.sh image 226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker@sha256:<digest> v<tag>   # after a registry login
 scripts/verify-release.sh darwin v<tag>
 ```

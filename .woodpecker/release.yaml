@@ -1,5 +1,5 @@
 # A v* tag publishes 226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker (private),
-# public.ecr.aws/les-sherpas/sesame (public) and the sesame-darwin-arm64 release asset the
+# public.ecr.aws/q8n4g4f2/sesame (public) and the sesame-darwin-arm64 release asset the
 # macOS golden image bakes in, each signed with the release key and carrying a signed SBOM
 # and SLSA provenance (scripts/attest-release.sh; consumers check them with
 # scripts/verify-release.sh).
@@ -55,7 +55,7 @@ steps:
       dry_run: true
       target: sesame
       build_args: "VERSION=${CI_COMMIT_TAG},REVISION=${CI_COMMIT_SHA}"
-      extra_opts: "--destination=public.ecr.aws/les-sherpas/sesame:${CI_COMMIT_TAG} --tar-path=/woodpecker/src/github.com/Les-Sherpas/sesame/dist/sesame.tar"
+      extra_opts: "--destination=public.ecr.aws/q8n4g4f2/sesame:${CI_COMMIT_TAG} --tar-path=/woodpecker/src/github.com/Les-Sherpas/sesame/dist/sesame.tar"
 
   # Pushes both image tarballs, then signs the two digests and the darwin binary, and
   # attaches their SBOMs and provenance. The registry login and the AWS credentials stay
@@ -97,7 +97,7 @@ steps:
       - unset SESAME_HANDLE
       - >-
         GH_TOKEN=$token gh release create "$CI_COMMIT_TAG" --repo Les-Sherpas/sesame --title "$CI_COMMIT_TAG"
-        --notes "sesame-darwin-arm64 for the macOS golden image; images public.ecr.aws/les-sherpas/sesame and 226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker at this tag (digests in IMAGES). Verify before pinning: scripts/verify-release.sh."
+        --notes "sesame-darwin-arm64 for the macOS golden image; images public.ecr.aws/q8n4g4f2/sesame and 226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker at this tag (digests in IMAGES). Verify before pinning: scripts/verify-release.sh."
         dist/sesame-darwin-arm64 dist/SHA256SUMS dist/IMAGES
         dist/sesame-darwin-arm64.sigstore.json dist/sesame-darwin-arm64.sbom.sigstore.json
         dist/sesame-darwin-arm64.provenance.sigstore.json dist/sesame-darwin-arm64.spdx.json
