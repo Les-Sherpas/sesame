@@ -1,0 +1,60 @@
+# The sesame release's GitHub Actions path, rehearsal only for now: .woodpecker/release.yaml still publishes every
+# v* tag. This workflow builds what that pipeline ships (scripts/release-build.sh: the three binaries and SHA256SUMS,
+# the broker image and the client's two platform images, with the same images and commands), then pushes, signs,
+# attests and verifies all of it against a registry on the runner with a throwaway key (scripts/attest-release.sh,
+# scripts/verify-release.sh): the whole release path but the credentials and the destinations.
+#
+# It holds no secret, no OIDC token and no write permission, names no environment and never runs on a tag, so it
+# publishes nothing. The publishing job (the `release` environment's approval, the job's OIDC token proving a sesame
+# workload for image-push-sesame and sesame-signer, a release upload with the workflow's token) lands once the
+# repository is public: GitHub refuses required reviewers on a private repository's environment on this plan, and a
+# job naming an environment that does not exist would create it without any.
+name: release
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/**
+      - Dockerfile
+      - .dockerignore
+      - go.mod
+      - go.sum
+      - cmd/**
+      - web/package.json
+      - web/pnpm-lock.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    env:
+      CI_COMMIT_TAG: v0.0.0-rehearsal.${{ github.run_number }}
+      CI_COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CI_PIPELINE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      PROVENANCE_WORKFLOW: .github/workflows/release.yml
+      PROVENANCE_BUILDER: https://github.com/actions/runner
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: binaries
+        run: scripts/release-build.sh binaries
+      - name: images
+        run: scripts/release-build.sh images
+      - name: push, sign, attest and verify against a local registry
+        run: scripts/release-build.sh rehearse
+      - name: release assets
+        run: |
+          cat dist/SHA256SUMS dist/IMAGES
+          for a in darwin-arm64 linux-amd64 linux-arm64; do
+            for f in sesame-$a sesame-$a.sigstore.json sesame-$a.sbom.sigstore.json sesame-$a.provenance.sigstore.json sesame-$a.spdx.json; do
+              test -s "dist/$f" || { echo "FATAL: no dist/$f" >&2; exit 1; }
+            done
+          done

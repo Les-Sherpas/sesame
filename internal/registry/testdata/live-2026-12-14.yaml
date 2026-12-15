@@ -1,6 +1,7 @@
 # sherpas-infrastructure machine-credentials.yaml at origin/main on 2026-12-14 (the live
-# registry), verbatim below: registry_test.go and cmd/sesame's tests pin what the
-# tag-only-writes rule says of it.
+# registry), with its 1Password item IDs, node keys and signing identities replaced by
+# placeholders: registry_test.go and cmd/sesame's tests pin what the tag-only-writes rule
+# says of it.
 # The machine credential registry: what a machine may obtain from the credential broker,
 # and the inventory of every Woodpecker machine credential, the broker's own root material,
 # and the GitHub Actions copies this plan names.
@@ -148,8 +149,8 @@ clients:
     kind: operator
     headscale_login: loup                 # what `sesame whoami` reports as login
     node_keys:                            # the devices loup is admitted from (tailscale status --json: .Self.PublicKey)
-      - nodekey:41682a4f9a058d725bb503ad6d7a18605d1ded7cc6c56e340700c6fef856ec5a   # loup-laptop-work (userspace tailscaled)
-      - nodekey:1ffa5f1adb9af91b7dfed4d503a668881f9c6317e1aaa5dbb2a7b91d5be37755   # macbook-pro-de-loup (brew tailscaled)
+      - nodekey:0000000000000000000000000000000000000000000000000000000000000001   # a laptop
+      - nodekey:0000000000000000000000000000000000000000000000000000000000000002   # another laptop
     allow:
       - github: { repo: "*", permissions: { contents: write } }
       - aws:    { role: "*" }
@@ -189,22 +190,18 @@ registered:
   # falls two weeks before the expiry of a key minted on 2026-12-15, so the alert fires first.
   - { name: headscale-key-woodpecker-vms,   kind: headscale-preauth, material: "ssm:/sherpas/sesame/headscale/woodpecker-vms",   rotate_by: 2027-03-01 }
   # Woodpecker's own credentials (1Password item ids).
-  - { name: woodpecker-admin-api,      kind: woodpecker-internal, material: "1password:3ra2xtkmyd7fm2qkwgzol56quu", rotate_by: 2027-12-01 }   # admin API token (loup-peluso)
-  - { name: woodpecker-agent-r1,       kind: woodpecker-internal, material: "1password:t7i2fjs6ogbdqygueg7g64gc3e", rotate_by: 2027-12-01 }   # agent token builder-machine-r1
-  - { name: woodpecker-agent-r2,       kind: woodpecker-internal, material: "1password:hzl2r5bbkn5w5pc2zjsrkrvdue", rotate_by: 2027-12-01 }   # agent token builder-machine-r2
-  - { name: woodpecker-agent-mac-slot1, kind: woodpecker-internal, material: "1password:o6bhoweknpwwrd7sqvy552mscm", rotate_by: 2027-12-01 }  # agent token builder-mac-vm-slot1
-  - { name: woodpecker-agent-mac-slot2, kind: woodpecker-internal, material: "1password:66zoq2bo6tgdr33niz3qoytri4", rotate_by: 2027-12-01 }  # agent token builder-mac-vm-slot2
+  - { name: woodpecker-admin-api,      kind: woodpecker-internal, material: "1password:placeholder100000000000000", rotate_by: 2027-12-01 }   # admin API token (loup-peluso)
+  - { name: woodpecker-agent-r1,       kind: woodpecker-internal, material: "1password:placeholder200000000000000", rotate_by: 2027-12-01 }   # agent token builder-machine-r1
+  - { name: woodpecker-agent-r2,       kind: woodpecker-internal, material: "1password:placeholder300000000000000", rotate_by: 2027-12-01 }   # agent token builder-machine-r2
+  - { name: woodpecker-agent-mac-slot1, kind: woodpecker-internal, material: "1password:placeholder400000000000000", rotate_by: 2027-12-01 }  # agent token builder-mac-vm-slot1
+  - { name: woodpecker-agent-mac-slot2, kind: woodpecker-internal, material: "1password:placeholder500000000000000", rotate_by: 2027-12-01 }  # agent token builder-mac-vm-slot2
   # GitHub Apps outside the broker.
   - { name: github-app-terraform,      kind: github-app-key,      material: "sops:environments/github/secrets.sops.json", rotate_by: 2027-10-23 }
   # Read-only twin of github-app-terraform for terraform.yml's plan jobs (SECRETS_SETUP.md).
   - { name: github-app-terraform-plan, kind: github-app-key,      material: "github-actions:Les-Sherpas/sherpas-infrastructure/PLAN_GITHUB_APP_PEM", rotate_by: 2027-12-01 }
-  - { name: github-app-foreman,        kind: github-app-key,      material: "1password:iwio6xekhaqpdjdgs6rrjlwgdq", rotate_by: 2027-11-02 }
-  - { name: github-app-dagster,        kind: github-app-key,      material: "1password:btmidlpi7clzfack4v2m56otoq", rotate_by: 2027-12-01 }
-  # Signing identities outside the broker. Owner loup-peluso. Two macOS identities, neither in Woodpecker:
-  #   - "Developer ID Application", Les Sherpas team 2A799699M5: oh-my-pi's releases sign with it, from the
-  #     GitHub Actions environment release (MACOS_SIGNING_P12 + MACOS_SIGNING_P12_PASSWORD);
-  #   - "Apple Development: Loup Peluso (J7X92RUMDZ)" in loup-peluso's login keychain, expiring 2027-11-29.
-  # rotate_by falls before that expiry, so the rotate_by alert fires while the certificate still works.
-  - { name: macos-signing-identity,    kind: signing-identity,    material: "github-actions:Les-Sherpas/oh-my-pi/environment release/MACOS_SIGNING_P12 (+ _PASSWORD), keychain:login of loup-peluso's laptop", rotate_by: 2027-11-01 }
+  - { name: github-app-foreman,        kind: github-app-key,      material: "1password:placeholder600000000000000", rotate_by: 2027-11-02 }
+  - { name: github-app-dagster,        kind: github-app-key,      material: "1password:placeholder700000000000000", rotate_by: 2027-12-01 }
+  # Signing identities outside the broker: the macOS Developer ID and a development certificate.
+  - { name: macos-signing-identity,    kind: signing-identity,    material: "github-actions:<repository>/environment release/MACOS_SIGNING_P12", rotate_by: 2027-11-01 }
   # tag:ci, shared with GitHub-hosted runners; never admitted to the broker (D4).
   - { name: headscale-key-ci,          kind: headscale-preauth,   material: "woodpecker:Les-Sherpas/sherpas-api/headscale_auth_key", rotate_by: 2027-12-01 }

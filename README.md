@@ -327,10 +327,21 @@ line of the public listener carries `"listener":"public"`.
 
 ## Supply chain
 
-`.woodpecker/check.yaml` runs on every push, pull request and the `nightly` cron: gitleaks on the
-history and the tree (`.gitleaks.toml`), govulncheck, and osv-scanner on `go.mod` and
-`web/pnpm-lock.yaml`. Renovate (`renovate.json`) pins and bumps the Go modules, the npm packages and
-every image digest; the release tools in `scripts/install-release-tools.sh` are bumped by hand.
+`.github/workflows/check.yml` (GitHub Actions) and `.woodpecker/check.yaml` run the same checks on
+every push to main, every pull request and nightly: gitleaks on the history and the tree
+(`.gitleaks.toml`), the web UI's checks and build, vet, race tests and cross-builds, govulncheck,
+and osv-scanner on `go.mod` and `web/pnpm-lock.yaml`; the GitHub one also runs actionlint. Renovate
+(`renovate.json`) pins and bumps the Go modules, the npm packages, every image digest and every
+action SHA; the release tools in `scripts/install-release-tools.sh` are bumped by hand.
+
+**CI is moving to GitHub Actions.** Woodpecker still publishes every `v*` tag.
+`.github/workflows/release.yml` is a rehearsal for now: on pull requests touching the build and on
+dispatch, it builds the release (`scripts/release-build.sh`, the same images and commands as
+`.woodpecker/release.yaml`) and pushes, signs, attests and verifies it against a local registry with a
+throwaway key, holding no credential and publishing nothing. The publishing job (the `release`
+environment's approval, the job's OIDC token proving a sesame workload) and the removal of
+`.woodpecker/` follow once the repository is public; `docs/reports/2026-12-15-public-readiness.md`
+lists what is left.
 
 `.woodpecker/release.yaml` signs both images and the three binaries with the KMS key
 `alias/sesame-release-signing` (AWS role `sesame-signer`, vended to the `sesame` client on tags only),

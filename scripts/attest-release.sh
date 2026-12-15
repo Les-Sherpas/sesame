@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Signs a sesame release and attaches its SBOMs and provenance. Run by the `attest` step of
 # .woodpecker/release.yaml after kaniko wrote the image tarballs and the binaries step the
-# three sesame-<os>-<arch> binaries into $DIST.
+# three sesame-<os>-<arch> binaries into $DIST, and by `scripts/release-build.sh rehearse`
+# (.github/workflows/release.yml) against a local registry and a throwaway key.
 #
 #   images: pushed from the kaniko tarballs in $DIST, then a cosign signature, an SPDX SBOM
 #           attestation (type spdxjson) and a SLSA v1 provenance attestation (type
@@ -17,8 +18,10 @@
 # the public transparency log: the trust is the key, whose every kms:Sign is in CloudTrail.
 # Consumers check all of it with scripts/verify-release.sh and cosign.pub.
 #
-# Environment: CI_COMMIT_TAG, CI_COMMIT_SHA, CI_PIPELINE_URL, CI_PIPELINE_CREATED (Woodpecker),
-# COSIGN_KEY, BROKER_IMAGE and SESAME_IMAGE (the repositories below), registry credentials in DOCKER_CONFIG,
+# Environment: CI_COMMIT_TAG, CI_COMMIT_SHA, CI_PIPELINE_URL, CI_PIPELINE_CREATED (optional),
+# PROVENANCE_WORKFLOW and PROVENANCE_BUILDER (the pipeline file and the builder the provenance
+# names; Woodpecker's by default), COSIGN_KEY, BROKER_IMAGE and SESAME_IMAGE (the repositories
+# below), registry credentials in DOCKER_CONFIG,
 # AWS credentials and AWS_REGION for the KMS key. TOOLS_DIR holds cosign, syft and crane
 # (install-release-tools.sh).
 set -euo pipefail
@@ -31,6 +34,8 @@ BROKER_IMAGE=${BROKER_IMAGE:-226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame
 SESAME_IMAGE=${SESAME_IMAGE:-public.ecr.aws/q8n4g4f2/sesame}
 DIST=${DIST:-dist}
 SOURCE_REPO=https://github.com/Les-Sherpas/sesame
+PROVENANCE_WORKFLOW=${PROVENANCE_WORKFLOW:-.woodpecker/release.yaml}
+PROVENANCE_BUILDER=${PROVENANCE_BUILDER:-https://woodpecker.sherpas.com}
 export PATH="$TOOLS_DIR:$PATH"
 
 # Git allows `"` and `$` in tag names: this release names only v<version>.
@@ -43,14 +48,15 @@ started=$(date -u -d "@${CI_PIPELINE_CREATED:-$(date +%s)}" +%Y-%m-%dT%H:%M:%SZ 
 provenance() {
 	jq -n \
 		--arg repo "$SOURCE_REPO" --arg tag "$CI_COMMIT_TAG" --arg sha "$CI_COMMIT_SHA" \
-		--arg artifact "$1" --arg run "$CI_PIPELINE_URL" --arg started "$started" '{
+		--arg artifact "$1" --arg run "$CI_PIPELINE_URL" --arg started "$started" \
+		--arg workflow "$PROVENANCE_WORKFLOW" --arg builder "$PROVENANCE_BUILDER" '{
 		buildDefinition: {
-			buildType: "https://github.com/Les-Sherpas/sesame/blob/main/.woodpecker/release.yaml",
-			externalParameters: { repository: $repo, ref: ("refs/tags/" + $tag), workflow: ".woodpecker/release.yaml", artifact: $artifact },
+			buildType: ("https://github.com/Les-Sherpas/sesame/blob/main/" + $workflow),
+			externalParameters: { repository: $repo, ref: ("refs/tags/" + $tag), workflow: $workflow, artifact: $artifact },
 			resolvedDependencies: [ { uri: ("git+" + $repo + "@refs/tags/" + $tag), digest: { gitCommit: $sha } } ]
 		},
 		runDetails: {
-			builder: { id: "https://woodpecker.sherpas.com" },
+			builder: { id: $builder },
 			metadata: { invocationId: $run, startedOn: $started }
 		}
 	}'
