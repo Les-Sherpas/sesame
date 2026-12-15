@@ -1,5 +1,5 @@
 # Every push and pull request, and the nightly cron: a secret scan, the web UI's checks and
-# build, then vet, race tests and the two cross-builds the release ships, with the built UI
+# build, then vet, race tests and the cross-builds the release ships, with the built UI
 # embedded in the broker, then the vulnerability gates. The cron re-runs everything against
 # the advisories published since the last push (create it once: see README, Supply chain).
 when:
@@ -33,6 +33,7 @@ steps:
       - go vet ./...
       - go test -race ./...
       - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/sesame
+      - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/sesame
       - CGO_ENABLED=0 go build -o /dev/null ./cmd/sesame-broker
 
   # Reachable Go vulnerabilities, in the code and the pinned toolchain's standard library.

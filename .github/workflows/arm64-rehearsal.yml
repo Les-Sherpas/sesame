@@ -1,0 +1,121 @@
+# TEMPORARY (removed before merge): rehearses .woodpecker/release.yaml's build and attest steps
+# against a local registry with a throwaway cosign key, then runs the client index on amd64 and
+# natively on arm64.
+name: arm64 rehearsal
+on:
+  push:
+    branches: [feat/sesame-linux-arm64]
+permissions:
+  contents: read
+env:
+  CI_COMMIT_TAG: v0.1.13-rehearsal
+  WS: /woodpecker/src/github.com/Les-Sherpas/sesame
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      index: ${{ steps.attest.outputs.index }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: registry
+        run: |
+          mkdir -p "$RUNNER_TEMP/registry"
+          docker run -d --name registry -p 5000:5000 -v "$RUNNER_TEMP/registry:/var/lib/registry" registry:2
+      - name: binaries (release.yaml step)
+        run: |
+          export CI_COMMIT_SHA=$GITHUB_SHA
+          img=$(yq '.steps[] | select(.name == "binaries") | .image' .woodpecker/release.yaml)
+          yq '.steps[] | select(.name == "binaries") | .commands[]' .woodpecker/release.yaml > "$RUNNER_TEMP/binaries.sh"
+          cat "$RUNNER_TEMP/binaries.sh"
+          docker run --rm -v "$PWD:$WS" -w "$WS" -e GOTOOLCHAIN=local -e CI_COMMIT_TAG -e CI_COMMIT_SHA \
+            -v "$RUNNER_TEMP/binaries.sh:/binaries.sh:ro" "$img" sh -e /binaries.sh
+      - name: images (release.yaml kaniko steps)
+        run: |
+          export CI_COMMIT_SHA=$GITHUB_SHA
+          for step in "broker image" "sesame image amd64" "sesame image arm64"; do
+            q=".steps[] | select(.name == \"$step\")"
+            img=$(yq "$q | .image" .woodpecker/release.yaml)
+            echo "::group::$step"
+            docker run --rm -v "$PWD:$WS" -w "$WS" -e CI_COMMIT_TAG -e CI_COMMIT_SHA -e CI_WORKSPACE="$WS" \
+              -e PLUGIN_DRY_RUN="$(yq "$q | .settings.dry_run" .woodpecker/release.yaml)" \
+              -e PLUGIN_TARGET="$(yq "$q | .settings.target" .woodpecker/release.yaml)" \
+              -e PLUGIN_BUILD_ARGS="$(yq "$q | .settings.build_args" .woodpecker/release.yaml | envsubst)" \
+              -e PLUGIN_EXTRA_OPTS="$(yq "$q | .settings.extra_opts" .woodpecker/release.yaml | envsubst)" \
+              "$img"
+            echo "::endgroup::"
+          done
+          ls -l dist
+      - name: attest (attest-release.sh, throwaway key, local registry)
+        id: attest
+        run: |
+          export CI_COMMIT_SHA=$GITHUB_SHA
+          img=$(yq '.steps[] | select(.name == "attest") | .image' .woodpecker/release.yaml)
+          docker run --rm --network host -v "$PWD:$WS" -w "$WS" \
+            -e CI_COMMIT_TAG -e CI_COMMIT_SHA -e CI_PIPELINE_URL=https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID \
+            -e TOOLS_DIR=/usr/local/release-tools -e COSIGN_PASSWORD= -e COSIGN_KEY=/tmp/k/cosign.key \
+            -e BROKER_IMAGE=localhost:5000/sesame-broker -e SESAME_IMAGE=localhost:5000/sesame \
+            -e SYFT_REGISTRY_INSECURE_USE_HTTP=true \
+            "$img" bash -ec '
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends jq >/dev/null
+              scripts/install-release-tools.sh "$TOOLS_DIR"
+              export PATH=$TOOLS_DIR:$PATH
+              mkdir -p /tmp/k && (cd /tmp/k && cosign generate-key-pair >/dev/null)
+              scripts/attest-release.sh
+              export COSIGN_PUB=/tmp/k/cosign.pub
+              index=$(grep localhost:5000/sesame@ dist/IMAGES)
+              broker=$(grep localhost:5000/sesame-broker@ dist/IMAGES)
+              echo "::group::index manifest"; crane manifest "$index" | jq .; echo "::endgroup::"
+              scripts/verify-release.sh image "$index" "$CI_COMMIT_TAG"
+              scripts/verify-release.sh image "$broker" "$CI_COMMIT_TAG"
+              for d in $(crane manifest "$index" | jq -r ".manifests[].digest"); do
+                scripts/verify-release.sh image "localhost:5000/sesame@$d" "$CI_COMMIT_TAG"
+              done
+              for a in darwin linux-amd64 linux-arm64; do scripts/verify-release.sh "$a" "$CI_COMMIT_TAG" dist; done
+              for p in amd64 arm64; do
+                crane export --platform linux/$p "$index" - | tar -xO usr/local/bin/sesame > /tmp/sesame-$p
+              done
+              cp /tmp/sesame-amd64 /tmp/sesame-arm64 dist/
+            '
+          file dist/sesame-amd64 dist/sesame-arm64 dist/sesame-linux-amd64 dist/sesame-linux-arm64
+          cat dist/SHA256SUMS dist/IMAGES
+          echo "index=$(grep localhost:5000/sesame@ dist/IMAGES)" >> "$GITHUB_OUTPUT"
+      - name: run on amd64
+        run: |
+          index=${{ steps.attest.outputs.index }}
+          docker run --rm --platform linux/amd64 "$index" sesame version --commit
+          docker run --rm --platform linux/amd64 "$index" uname -m
+          dist/sesame-linux-amd64 version --commit
+          echo "today's pinned digest:"
+          docker run --rm public.ecr.aws/q8n4g4f2/sesame@sha256:079106a3c0a67341c0f320b150f67b3090f470ff0231f0321cc2e94d54afed2c sesame version
+      - name: package registry
+        run: |
+          docker stop registry
+          sudo chmod -R a+rX "$RUNNER_TEMP/registry"
+          tar -C "$RUNNER_TEMP" -cf registry.tar registry
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rehearsal
+          path: |
+            registry.tar
+            dist/sesame-linux-arm64
+          retention-days: 1
+
+  arm64:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rehearsal
+      - name: run natively on arm64
+        run: |
+          uname -m
+          tar -C "$RUNNER_TEMP" -xf registry.tar
+          docker run -d --name registry -p 5000:5000 -v "$RUNNER_TEMP/registry:/var/lib/registry" registry:2
+          sleep 2
+          index=${{ needs.build.outputs.index }}
+          docker run --rm --platform linux/arm64 "$index" sesame version --commit
+          docker run --rm --platform linux/arm64 "$index" uname -m
+          docker run --rm "$index" sesame version
+          chmod +x dist/sesame-linux-arm64
+          dist/sesame-linux-arm64 version --commit
