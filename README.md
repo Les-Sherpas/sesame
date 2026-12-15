@@ -334,22 +334,22 @@ and osv-scanner on `go.mod` and `web/pnpm-lock.yaml`; the GitHub one also runs a
 (`renovate.json`) pins and bumps the Go modules, the npm packages, every image digest and every
 action SHA; the release tools in `scripts/install-release-tools.sh` are bumped by hand.
 
-**CI is moving to GitHub Actions.** Woodpecker still publishes every `v*` tag.
-`.github/workflows/release.yml` is a rehearsal for now: on pull requests touching the build and on
-dispatch, it builds the release (`scripts/release-build.sh`, the same images and commands as
-`.woodpecker/release.yaml`) and pushes, signs, attests and verifies it against a local registry with a
-throwaway key, holding no credential and publishing nothing. The publishing job (the `release`
-environment's approval, the job's OIDC token proving a sesame workload) and the removal of
-`.woodpecker/` follow once the repository is public; `docs/reports/2026-12-15-public-readiness.md`
-lists what is left.
+**Releases run on GitHub Actions.** A `v*` tag runs `.github/workflows/release.yml`: `build` (no
+credential) makes the binaries and image tarballs with `scripts/release-build.sh`, then `publish`, the
+one job holding credentials, runs in the `release` environment (Loup's approval). Its GitHub OIDC
+token proves the broker workload `sesame-release` (`SESAME_AUTH=github-actions`), which buys the AWS
+roles `image-push-sesame` and `sesame-signer`; the release upload uses the workflow's own token. No
+secret is stored in GitHub. Pull requests touching the build run the same path as a rehearsal against
+a local registry with a throwaway key. `.woodpecker/` is the previous pipeline, kept until a tag has
+gone through GitHub; Woodpecker no longer runs this repository.
 
-`.woodpecker/release.yaml` signs both images and the three binaries with the KMS key
-`alias/sesame-release-signing` (AWS role `sesame-signer`, vended to the `sesame` client on tags only),
+The release signs both images and the three binaries with the KMS key
+`alias/sesame-release-signing` (AWS role `sesame-signer`, vended to the workload `sesame-release` only),
 pushes the images itself from kaniko's tarballs (no credential is written to the workspace) as the
-AWS role `image-push-sesame`, logged in by `sesame ecr-login` built from the tag's own source, stamps
+AWS role `image-push-sesame`, logged in by `sesame ecr-login` built from the tag's own source by `build`, stamps
 the commit into the binaries (`sesame version --commit`) and the images' `org.opencontainers.image.revision`,
 and attaches a signed SPDX SBOM and SLSA v1 provenance to each (`scripts/attest-release.sh`). The
-client image is built once per platform on the amd64 agent (the Dockerfile cross-compiles, kaniko
+client image is built once per platform on one amd64 runner (the Dockerfile cross-compiles, kaniko
 `--custom-platform`), pushed as `<tag>-linux-amd64` and `<tag>-linux-arm64`, and joined in one
 index tagged `<tag>`; each platform image and the index are signed and attested, and the index
 digest is the one to pin. The public key is `cosign.pub`. Nothing is written to the public

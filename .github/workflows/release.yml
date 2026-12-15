@@ -1,16 +1,22 @@
-# The sesame release's GitHub Actions path, rehearsal only for now: .woodpecker/release.yaml still publishes every
-# v* tag. This workflow builds what that pipeline ships (scripts/release-build.sh: the three binaries and SHA256SUMS,
-# the broker image and the client's two platform images, with the same images and commands), then pushes, signs,
-# attests and verifies all of it against a registry on the runner with a throwaway key (scripts/attest-release.sh,
-# scripts/verify-release.sh): the whole release path but the credentials and the destinations.
+# The sesame release. A v* tag runs `build` (no credential, no environment: it runs third-party code, the Dockerfile's
+# RUN steps and the Go toolchain), which hands dist/ over as a run artifact, then `publish`, which pushes, signs and
+# attests it and creates the GitHub release. Pull requests touching the build and workflow_dispatch run `rehearsal`
+# alone: the same build, then push, sign, attest and verify against a registry on the runner with a throwaway key,
+# so the path is proven before a tag, publishing nothing.
 #
-# It holds no secret, no OIDC token and no write permission, names no environment and never runs on a tag, so it
-# publishes nothing. The publishing job (the `release` environment's approval, the job's OIDC token proving a sesame
-# workload for image-push-sesame and sesame-signer, a release upload with the workflow's token) lands once the
-# repository is public: GitHub refuses required reviewers on a private repository's environment on this plan, and a
-# job naming an environment that does not exist would create it without any.
+# No AWS or GitHub secret exists anywhere. `publish` is the one job with credentials, and it runs in the `release`
+# environment (Loup's approval; deploys from main and v* tags only): its OIDC token, whose subject
+# `repo:Les-Sherpas@80389571/sesame@1494713132:environment:release` is what the broker's workload `sesame-release`
+# federates, buys from the credential broker's public listener (sesame.sherpas.com) the AWS roles image-push-sesame
+# (the two ECR repositories) and sesame-signer (kms:Sign on alias/sesame-release-signing). The release upload uses
+# the workflow's own token. It runs no build and no third-party code but the checksummed release tools: the
+# sesame client it calls is the linux/amd64 binary `build` produced from this tag. Outputs are those of the
+# Woodpecker release it replaces: the same images, assets, signatures, SBOMs and provenance (scripts/attest-release.sh),
+# which consumers check with scripts/verify-release.sh.
 name: release
 on:
+  push:
+    tags: ["v*"]
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -33,6 +39,7 @@ defaults:
 
 jobs:
   rehearsal:
+    if: ${{ github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     env:
       CI_COMMIT_TAG: v0.0.0-rehearsal.${{ github.run_number }}
@@ -58,3 +65,103 @@ jobs:
               test -s "dist/$f" || { echo "FATAL: no dist/$f" >&2; exit 1; }
             done
           done
+
+  # The binaries and the three image tarballs of the tag, no credential. The tag must be v<semver> and name the
+  # commit this run checked out.
+  build:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    env:
+      CI_COMMIT_TAG: ${{ github.ref_name }}
+      CI_COMMIT_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: refs/tags/${{ github.ref_name }}
+          persist-credentials: false
+      - name: the checkout is the tag's commit
+        run: '[ "$(git rev-parse HEAD)" = "$CI_COMMIT_SHA" ] || { echo "FATAL: checked out $(git rev-parse HEAD), the tag names $CI_COMMIT_SHA" >&2; exit 1; }'
+      - name: binaries
+        run: scripts/release-build.sh binaries
+      - name: images
+        run: scripts/release-build.sh images
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: ${{ github.event_name == 'push' }}
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      CI_COMMIT_TAG: ${{ github.ref_name }}
+      CI_COMMIT_SHA: ${{ github.sha }}
+      CI_PIPELINE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      PROVENANCE_WORKFLOW: .github/workflows/release.yml
+      PROVENANCE_BUILDER: https://github.com/actions/runner
+      SESAME_URL: https://sesame.sherpas.com
+      SESAME_AUTH: github-actions
+      AWS_REGION: eu-west-3
+      COSIGN_KEY: awskms:///alias/sesame-release-signing
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: refs/tags/${{ github.ref_name }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: release tools and the sesame client
+        run: |
+          set -euo pipefail
+          scripts/install-release-tools.sh "$RUNNER_TEMP/tools"
+          chmod +x dist/sesame-linux-amd64
+          mkdir -p "$RUNNER_TEMP/sesame" && cp dist/sesame-linux-amd64 "$RUNNER_TEMP/sesame/sesame"
+          echo "$RUNNER_TEMP/sesame" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+          (cd dist && sha256sum -c SHA256SUMS)
+          [ "$("$RUNNER_TEMP/sesame/sesame" version --commit)" = "$CI_COMMIT_SHA" ] || { echo "FATAL: the sesame client is not this commit's build" >&2; exit 1; }
+          sesame whoami
+      # ECR passwords last 12 hours. Through a file, not a pipe: a failed ecr-login must stop the step, not log crane in
+      # with an empty password. The login and the AWS credentials live in this step's process and RUNNER_TEMP only.
+      - name: push, sign and attest
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker"
+          mkdir -p "$DOCKER_CONFIG"
+          sesame ecr-login image-push-sesame --password-only > "$DOCKER_CONFIG/ecr"
+          "$RUNNER_TEMP/tools/crane" auth login 226016658082.dkr.ecr.eu-west-3.amazonaws.com -u AWS --password-stdin < "$DOCKER_CONFIG/ecr"
+          sesame ecr-login image-push-sesame --public --password-only > "$DOCKER_CONFIG/ecr"
+          "$RUNNER_TEMP/tools/crane" auth login public.ecr.aws -u AWS --password-stdin < "$DOCKER_CONFIG/ecr"
+          rm -f "$DOCKER_CONFIG/ecr"
+          creds="$(sesame aws sesame-signer --duration 900 --export)"
+          eval "$creds"
+          unset creds
+          TOOLS_DIR="$RUNNER_TEMP/tools" scripts/attest-release.sh
+      - name: the release verifies
+        run: |
+          set -euo pipefail
+          cat dist/IMAGES
+          index=$(grep '^public.ecr.aws/q8n4g4f2/sesame@' dist/IMAGES)
+          scripts/verify-release.sh image "$index" "$CI_COMMIT_TAG"
+          for a in darwin linux-amd64 linux-arm64; do scripts/verify-release.sh "$a" "$CI_COMMIT_TAG" dist; done
+      - name: create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets=(dist/SHA256SUMS dist/IMAGES)
+          for a in darwin-arm64 linux-amd64 linux-arm64; do
+            assets+=("dist/sesame-$a" "dist/sesame-$a.sigstore.json" "dist/sesame-$a.sbom.sigstore.json" "dist/sesame-$a.provenance.sigstore.json" "dist/sesame-$a.spdx.json")
+          done
+          gh release create "$CI_COMMIT_TAG" --repo "$GITHUB_REPOSITORY" --title "$CI_COMMIT_TAG" \
+            --notes "sesame-darwin-arm64 for the macOS golden image, sesame-linux-amd64 and sesame-linux-arm64; images public.ecr.aws/q8n4g4f2/sesame (linux/amd64 and linux/arm64, one index) and the private sesame-broker (linux/amd64, ECR eu-west-3) at this tag (digests in IMAGES). Verify before pinning: scripts/verify-release.sh." \
+            "${assets[@]}"
