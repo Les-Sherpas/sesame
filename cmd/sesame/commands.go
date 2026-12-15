@@ -177,9 +177,9 @@ func cmdAptSign(ctx context.Context, c *client.Client, args []string, getenv fun
 	release := fs.String("release", "", "the Release file to sign")
 	inRelease := fs.String("inrelease", "", "where to write the clearsigned InRelease")
 	releaseGPG := fs.String("release-gpg", "", "where to write the detached Release.gpg")
-	tag := fs.String("tag", getenv("CI_COMMIT_TAG"), "the release tag being published (default $CI_COMMIT_TAG)")
-	commit := fs.String("commit", getenv("CI_COMMIT_SHA"), "the commit the tag points at (default $CI_COMMIT_SHA)")
-	repo := fs.String("repo", "", "the repository of the release (default: the client's own)")
+	tag := fs.String("tag", getenv("CI_COMMIT_TAG"), "the release tag being published (default $CI_COMMIT_TAG; a GitHub Actions job on a tag: that tag)")
+	commit := fs.String("commit", getenv("CI_COMMIT_SHA"), "the commit the tag points at (default $CI_COMMIT_SHA; a GitHub Actions job: its token's sha)")
+	repo := fs.String("repo", "", "the repository of the release (default: the client's own, or the job token's)")
 	bg := breakGlass(fs)
 	if err := fs.Parse(rest); err != nil {
 		return err
@@ -200,7 +200,8 @@ func cmdAptSign(ctx context.Context, c *client.Client, args []string, getenv fun
 		return fmt.Errorf("%s: over %d bytes", *release, aptsign.MaxRelease)
 	}
 	stepUp(c, *bg, getenv)
-	if *tag == "" || *commit == "" {
+	// A workload's repository and commit, and its tag on a tag run, come from its token.
+	if c.Prover == nil && (*tag == "" || *commit == "") {
 		return errors.New("apt-sign needs the release tag and commit: run it in a tag pipeline, or pass --tag and --commit")
 	}
 	sig, err := c.AptSign(ctx, key, *repo, *tag, *commit, b)

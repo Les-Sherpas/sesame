@@ -47,6 +47,14 @@ describe('federationLabel', () => {
     expect(
       federationLabel({ type: 'oidc', issuer: 'gha', subject: 's', claims: { b: '2', a: '1' } }),
     ).toBe('gha s (a=1, b=2)');
+    expect(
+      federationLabel({
+        type: 'oidc',
+        issuer: 'gha',
+        subject: 'repo:o/r:environment:release',
+        workflow: '.github/workflows/release.yml',
+      }),
+    ).toBe('gha repo:o/r:environment:release workflow .github/workflows/release.yml');
     expect(federationLabel({ type: 'aws', role_arn: 'arn:aws:iam::1:role/r' })).toBe(
       'aws arn:aws:iam::1:role/r',
     );

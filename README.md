@@ -127,6 +127,31 @@ It writes both files or neither: `InRelease` clearsigned and `Release.gpg` detac
 SHA-512 signatures that `gpgv` and `sqv` accept (`POST /v1/apt/sign {"key", "release": <base64>, "repo", "tag", "commit"}` →
 `{"inrelease", "release_gpg", "fingerprint", "suite", "repo", "tag", "commit"}`). Consumers pin the public key and check the fingerprint.
 
+A GitHub Actions release job signs on the public listener instead, as a workload (see Workload access):
+
+```yaml
+issuers:
+  - { name: github-actions, url: https://token.actions.githubusercontent.com, jwks_uri: https://token.actions.githubusercontent.com/.well-known/jwks }
+clients:
+  - name: overlord-release
+    kind: workload
+    federation:
+      - oidc:
+          issuer: github-actions
+          subject: "repo:Les-Sherpas/overlord:environment:release"   # the environment's approval gates the job
+          claims: { repository_owner_id: "80389571" }
+          workflow: .github/workflows/release.yml                    # job_workflow_ref must be <repository>/<this>@<ref>
+    allow:
+      - apt_sign: { key: apt-signing-key, suites: [overlord] }
+```
+
+```bash
+# in the job (environment: release, permissions: id-token: write), SESAME_AUTH=github-actions
+# SESAME_URL=https://sesame.sherpas.com; --tag only when the run is on a branch (the run that cut the tag)
+sesame apt-sign apt-signing-key --release dists/overlord/Release --tag "$TAG" \
+  --inrelease dists/overlord/InRelease --release-gpg dists/overlord/Release.gpg
+```
+
 ### Trust chain: who can make a host install a package
 
 Every Sherpas server installs from apt.sherpas.com as root (unattended-upgrades on `origin=Les Sherpas`,
@@ -139,11 +164,21 @@ The broker therefore signs only a release that was reviewed:
 2. **Tagged.** The request names `tag` (`v1.2.3` or `<name>-v1.2.3`) and `commit`; GitHub must show that tag
    pointing at that commit (annotated tags are followed). The broker reads GitHub itself with a
    `contents: read` installation token; it trusts nothing the pipeline claims.
-3. **Tag pipelines only.** An `apt_sign` grant is valid only on a CI client whose `handle_events` is exactly `[tag]`
-   (`registry.Parse` refuses anything else), so a manual, push or cron pipeline on any branch holds no
-   handle that signs. A CI client signs for its own repository only (`repo` is its name or omitted).
+3. **Tag pipelines, or an approved release job.** An `apt_sign` grant is valid only on a CI client whose
+   `handle_events` is exactly `[tag]`, so a manual, push or cron pipeline on any branch holds no handle
+   that signs; a CI client signs for its own repository only (`repo` is its name or omitted). On a
+   workload, it is valid only when every identity of the workload is a GitHub Actions job of an
+   environment (`repo:<owner>/<repo>:environment:<name>`, whose required reviewers approve each job and
+   whose deployment branches restrict it) running the pinned `workflow` file of its repository at the
+   run's ref (`job_workflow_ref`); `registry.Parse` refuses anything else. Such a job's repository and
+   commit are its token's `repository` (of the broker's owner) and `sha`, and its tag is the token's
+   `ref` on a tag run; on a branch run (the run that cut the tag) the request names the tag, which step 2
+   then requires to point at the token's `sha`. A request naming another repository, commit or tag than the
+   token is refused. A pull request's token (`event_name` `pull_request*`, a `refs/pull/` ref) signs
+   nothing, and each token signs once: a replayed proof, or one issued before the broker started, is refused.
 4. **Audited.** Every request, granted or refused, is an audit line with `repo`, `tag`, `commit`,
-   `suite`, `release_sha256`, and, once signed, the key `fingerprint` and the branch head it was checked against.
+   `suite`, `release_sha256`, and, once signed, the key `fingerprint` and the branch head it was checked
+   against; a workload's also has its token's `workflow` (`job_workflow_ref`) and `run_id`.
 5. **No key in CI.** `sesame registry check` refuses a CI client holding the `gpg-key` static itself.
 
 What the broker does not check is the content of the `Release`: it binds the signature to a reviewed tag of
@@ -211,6 +246,10 @@ to `--target` (`sesame.nodes.sherpas.com:443`) in TLS, verified against the syst
   `break_glass` has no key, a key that is not P-256 (`ecdsa-sha2-nistp256`, `sk-ecdsa-sha2-nistp256@openssh.com`),
   or a key another operator also lists;
 - an `apt_sign` grant names a static secret that is not of kind `gpg-key`, or a wildcard outside an operator;
+- a workload holds an `apt_sign` grant and an identity that is not a GitHub Actions job of an
+  environment with a pinned `workflow` (see apt signing oracle, Trust chain);
+- an `oidc` entry pins a `workflow` that is not `.github/workflows/<file>.yml` or `.yaml`, or pins one
+  on another issuer than GitHub Actions (`https://token.actions.githubusercontent.com`);
 - a workload holds a static secret that is neither read-only (below) nor a `workload-secret`;
 - a CI client (`ci-repo` or `ci-repo-pr`) is granted a `workload-secret`: that kind is for workloads
   and operators only;
@@ -249,20 +288,24 @@ publishes them and the `sesame-darwin-arm64` release asset.
 
 Callers outside the tailnet use the public listener (`PUBLIC_ADDR`, behind the cluster's ingress at
 `PUBLIC_URL`, `https://sesame.sherpas.com`; both unset disables it). It serves
-`GET /v1/secret/{name}`, `POST /v1/github/token`, `POST /v1/aws/creds` and `GET /v1/whoami`, to
-`kind: workload` clients only. A workload proves who it is on every request, and every proof names
-`PUBLIC_URL` as its audience. Design: `docs/specs/2026-12-14-workload-access-design.md`.
+`GET /v1/secret/{name}`, `POST /v1/github/token`, `POST /v1/aws/creds`, `POST /v1/apt/sign` and
+`GET /v1/whoami`, to `kind: workload` clients only. A workload proves who it is on every request, and
+every proof names `PUBLIC_URL` as its audience. Design: `docs/specs/2026-12-14-workload-access-design.md`.
 
 | `SESAME_AUTH` | Proof | Registry entry |
 |---|---|---|
 | `k8s[:<file>]` | projected ServiceAccount token (default `/var/run/secrets/sesame/token`) | `oidc: { issuer: k3s, subject: system:serviceaccount:<ns>:<sa> }` |
-| `github-actions` | the job's OIDC token (`permissions: id-token: write`) | `oidc: { issuer: github-actions, subject: repo:Les-Sherpas/<repo>:…, claims: { repository_owner_id: "80389571" } }` |
+| `github-actions` | the job's OIDC token (`permissions: id-token: write`) | `oidc: { issuer: github-actions, subject: repo:Les-Sherpas/<repo>:…, claims: { repository_owner_id: "80389571" }, workflow: .github/workflows/<file>.yml }` (`workflow` optional) |
 | `aws` | `GetCallerIdentity` signed with the default credential chain | `aws: { role_arn: arn:aws:iam::<account>:role/<role> }` |
 | `key:<client>:<file>` | a one-minute, single-use assertion signed with the key `sesame keygen <file>` wrote | `key: { public_key: ed25519:… }` |
 
 Issuers are declared once under `issuers:`, with an inline `jwks` (k3s:
 `kubectl get --raw /openid/v1/jwks`, updated when the cluster's signing key rotates) or a `jwks_uri`.
-A workload never holds a `*` grant and writes no protected repository; it holds a static only when
+An `oidc` entry of the GitHub Actions issuer may pin `workflow`, the workflow file the job runs: the
+token's `job_workflow_ref` must then be `<repository>/<workflow>@<ref>` (a `claims` entry cannot
+pin it, since the ref changes with every tag). A workload never holds a `*` grant and writes no
+protected repository; it signs apt Releases only as an environment's GitHub Actions job with a
+pinned workflow (see apt signing oracle); it holds a static only when
 it is read-only (a `read-token`, or a PAT whose every scope is `read:`) or a `workload-secret`, and
 never a `gpg-key`. A `workload-secret` is a random secret a team's own services share to authenticate
 one another, such as a cron or webhook header (no `scopes`). It can authorize writes on those

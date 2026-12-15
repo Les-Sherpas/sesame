@@ -58,10 +58,14 @@ func (v *Verifier) issuerToken(ctx context.Context, raw string, is *registry.Iss
 	}
 	id.Subject, _ = claims.GetSubject()
 	c, ok := workloadFor(reg, func(f registry.Federation) bool {
-		return f.OIDC != nil && f.OIDC.Issuer == is.Name && f.OIDC.Subject == id.Subject && claimsMatch(claims, f.OIDC.Claims)
+		return f.OIDC != nil && f.OIDC.Issuer == is.Name && f.OIDC.Subject == id.Subject && claimsMatch(claims, f.OIDC.Claims) &&
+			workflowMatches(claims, f.OIDC.Workflow)
 	})
 	if !ok {
 		return nil, id, unauthorized(fmt.Sprintf("no workload federates subject %q of issuer %s with these claims", id.Subject, is.Name))
+	}
+	if is.URL == registry.GitHubActionsIssuerURL {
+		id.Run = actionsRun(claims)
 	}
 	return c, id, nil
 }
@@ -139,6 +143,19 @@ func lifetime(c jwt.Claims, limit time.Duration) error {
 		return fmt.Errorf("token lives %s, more than %s", life, limit)
 	}
 	return nil
+}
+
+// workflowMatches holds when no workflow is pinned, or when the token's job runs that
+// workflow file of its own repository at the ref the run was triggered on:
+// job_workflow_ref is <repository>/<workflow>@<ref>.
+func workflowMatches(claims jwt.MapClaims, workflow string) bool {
+	if workflow == "" {
+		return true
+	}
+	repo, _ := claims["repository"].(string)
+	ref, _ := claims["ref"].(string)
+	got, _ := claims["job_workflow_ref"].(string)
+	return repo != "" && ref != "" && got == repo+"/"+workflow+"@"+ref
 }
 
 // claimsMatch holds when every wanted claim is a string claim of the token with that value.

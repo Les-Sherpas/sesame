@@ -62,7 +62,8 @@ export function federationLabel(f: Federation): string {
       const claims = Object.entries(f.claims ?? {})
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([k, v]) => `${k}=${v}`);
-      return `${f.issuer} ${f.subject}${claims.length ? ` (${claims.join(', ')})` : ''}`;
+      const workflow = f.workflow ? ` workflow ${f.workflow}` : '';
+      return `${f.issuer} ${f.subject}${claims.length ? ` (${claims.join(', ')})` : ''}${workflow}`;
     }
     case 'aws':
       return `aws ${f.role_arn}`;

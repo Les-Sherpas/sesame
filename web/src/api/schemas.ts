@@ -55,6 +55,7 @@ const federationSchema = z.discriminatedUnion('type', [
     issuer: name,
     subject: name,
     claims: z.record(name, name).optional(),
+    workflow: name.optional(),
   }),
   z.strictObject({ type: z.literal('aws'), role_arn: name }),
   z.strictObject({ type: z.literal('key'), public_key: name }),
