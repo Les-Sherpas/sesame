@@ -1,6 +1,7 @@
 {
   "name": "sesame-web",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@12.23.0",
   "engines": {

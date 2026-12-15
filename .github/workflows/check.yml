@@ -1,0 +1,96 @@
+# Every push to main, every pull request and a nightly run: the checks of .woodpecker/check.yaml on GitHub-hosted
+# runners, with the same digest-pinned images: a secret scan of the whole history and the tree, the web UI's checks
+# and build, vet, race tests and the release's cross-builds, then the vulnerability gates. The nightly run re-checks
+# everything against the advisories published since the last push. Plus actionlint on the workflows themselves.
+# No job holds a secret or a write permission: a fork's pull request may run all of it. Every action is pinned to the
+# commit its comment names; every image to its digest.
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks on the history and the tree
+        run: |
+          img=ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          docker run --rm -v "$PWD:/repo" -w /repo "$img" git --config .gitleaks.toml --redact --no-banner .
+          docker run --rm -v "$PWD:/repo" -w /repo "$img" dir --config .gitleaks.toml --redact --no-banner .
+
+  web:
+    runs-on: ubuntu-24.04
+    container: node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - run: npm install -g pnpm@12.23.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+      - run: pnpm build
+
+  test:
+    runs-on: ubuntu-24.04
+    container: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/sesame
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/sesame
+      - run: CGO_ENABLED=0 go build -o /dev/null ./cmd/sesame-broker
+
+  # Reachable Go vulnerabilities, in the code and the pinned toolchain's standard library.
+  govulncheck:
+    runs-on: ubuntu-24.04
+    container: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  # Every known vulnerability in go.mod and web/pnpm-lock.yaml, reachable or not.
+  osv-scanner:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
+            scan source --lockfile go.mod --lockfile web/pnpm-lock.yaml
+
+  actionlint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color

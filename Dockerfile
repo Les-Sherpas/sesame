@@ -36,7 +36,7 @@ RUN : "${TARGETOS:?the builder sets TARGETOS}" "${TARGETARCH:?the builder sets T
 # static-debian13: static-debian12 is deprecated and no longer updated (CA bundle, tzdata).
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS broker
 ARG REVISION=unknown
-LABEL org.opencontainers.image.source=https://github.com/Les-Sherpas/sesame org.opencontainers.image.revision=${REVISION}
+LABEL org.opencontainers.image.source=https://github.com/Les-Sherpas/sesame org.opencontainers.image.revision=${REVISION} org.opencontainers.image.licenses=MIT
 COPY --from=build /out/sesame-broker /sesame-broker
 USER 65532:65532
 ENTRYPOINT ["/sesame-broker"]
@@ -51,5 +51,5 @@ FROM busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd
 # certificate, and `sesame` the default https URL, against this bundle.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 ARG REVISION=unknown
-LABEL org.opencontainers.image.source=https://github.com/Les-Sherpas/sesame org.opencontainers.image.revision=${REVISION}
+LABEL org.opencontainers.image.source=https://github.com/Les-Sherpas/sesame org.opencontainers.image.revision=${REVISION} org.opencontainers.image.licenses=MIT
 COPY --from=build /out/sesame /usr/local/bin/sesame

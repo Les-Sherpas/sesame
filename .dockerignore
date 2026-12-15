@@ -1,5 +1,6 @@
 .git
 .woodpecker
+.github
 dist
 .sesame
 web/node_modules
