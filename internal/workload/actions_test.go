@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	releaseSub      = "repo:Les-Sherpas/overlord:environment:release"
+	releaseSub      = "repo:Les-Sherpas@80389571/overlord@1494274056:environment:release"
 	releaseWorkflow = "Les-Sherpas/overlord/.github/workflows/release.yml"
 	releaseSHA      = "0123456789abcdef0123456789abcdef01234567"
 )
@@ -96,8 +96,9 @@ func TestWorkflowPin(t *testing.T) {
 		"no job_workflow_ref":         {func(c jwt.MapClaims) { delete(c, "job_workflow_ref") }, false},
 		"no ref":                      {func(c jwt.MapClaims) { delete(c, "ref") }, false},
 		"another repository_owner_id": {func(c jwt.MapClaims) { c["repository_owner_id"] = "1" }, false},
-		"another environment":         {func(c jwt.MapClaims) { c["sub"] = "repo:Les-Sherpas/overlord:environment:staging" }, false},
-		"another repository":          {func(c jwt.MapClaims) { c["sub"] = "repo:Les-Sherpas/evil:environment:release" }, false},
+		"another environment":         {func(c jwt.MapClaims) { c["sub"] = "repo:Les-Sherpas@80389571/overlord@1494274056:environment:staging" }, false},
+		"another repository":          {func(c jwt.MapClaims) { c["sub"] = "repo:Les-Sherpas@80389571/evil@1:environment:release" }, false},
+		"the legacy subject":          {func(c jwt.MapClaims) { c["sub"] = "repo:Les-Sherpas/overlord:environment:release" }, false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

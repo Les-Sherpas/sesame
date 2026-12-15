@@ -138,7 +138,7 @@ clients:
     federation:
       - oidc:
           issuer: github-actions
-          subject: "repo:Les-Sherpas/overlord:environment:release"   # the environment's approval gates the job
+          subject: "repo:Les-Sherpas@80389571/overlord@1494274056:environment:release"   # the environment's approval gates the job
           claims: { repository_owner_id: "80389571" }
           workflow: .github/workflows/release.yml                    # job_workflow_ref must be <repository>/<this>@<ref>
     allow:
@@ -168,7 +168,10 @@ The broker therefore signs only a release that was reviewed:
    `handle_events` is exactly `[tag]`, so a manual, push or cron pipeline on any branch holds no handle
    that signs; a CI client signs for its own repository only (`repo` is its name or omitted). On a
    workload, it is valid only when every identity of the workload is a GitHub Actions job of an
-   environment (`repo:<owner>/<repo>:environment:<name>`, whose required reviewers approve each job and
+   environment (`repo:<owner>@<owner id>/<repo>@<repo id>:environment:<name>`, the immutable subject GitHub
+   gives repositories created, renamed or transferred since 2026-07-15, or the legacy
+   `repo:<owner>/<repo>:environment:<name>`; `GET /repos/{r}/actions/oidc/customization/sub` prints the
+   prefix a repository's tokens carry, and the entry must match it exactly; whose required reviewers approve each job and
    whose deployment branches restrict it) running the pinned `workflow` file of its repository at the
    run's ref (`job_workflow_ref`); `registry.Parse` refuses anything else. Such a job's repository and
    commit are its token's `repository` (of the broker's owner) and `sha`, and its tag is the token's
@@ -295,7 +298,7 @@ every proof names `PUBLIC_URL` as its audience. Design: `docs/specs/2026-12-14-w
 | `SESAME_AUTH` | Proof | Registry entry |
 |---|---|---|
 | `k8s[:<file>]` | projected ServiceAccount token (default `/var/run/secrets/sesame/token`) | `oidc: { issuer: k3s, subject: system:serviceaccount:<ns>:<sa> }` |
-| `github-actions` | the job's OIDC token (`permissions: id-token: write`) | `oidc: { issuer: github-actions, subject: repo:Les-Sherpas/<repo>:…, claims: { repository_owner_id: "80389571" }, workflow: .github/workflows/<file>.yml }` (`workflow` optional) |
+| `github-actions` | the job's OIDC token (`permissions: id-token: write`) | `oidc: { issuer: github-actions, subject: repo:Les-Sherpas@80389571/<repo>@<repo id>:…, claims: { repository_owner_id: "80389571" }, workflow: .github/workflows/<file>.yml }` (`workflow` optional; the subject prefix is what `GET /repos/{r}/actions/oidc/customization/sub` prints) |
 | `aws` | `GetCallerIdentity` signed with the default credential chain | `aws: { role_arn: arn:aws:iam::<account>:role/<role> }` |
 | `key:<client>:<file>` | a one-minute, single-use assertion signed with the key `sesame keygen <file>` wrote | `key: { public_key: ed25519:… }` |
 

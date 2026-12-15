@@ -121,7 +121,7 @@ func TestWorkloadRejects(t *testing.T) {
 // pinned workflow file: every identity it holds must be one, since any of them reaches
 // the grant.
 func TestWorkloadAptSign(t *testing.T) {
-	const release = `{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/overlord:environment:release", claims: { repository_owner_id: "80389571" }, workflow: .github/workflows/release.yml } }`
+	const release = `{ oidc: { issuer: gha, subject: "repo:Les-Sherpas@80389571/overlord@1494274056:environment:release", claims: { repository_owner_id: "80389571" }, workflow: .github/workflows/release.yml } }`
 	signer := func(federation, allow string) string {
 		return `
   - { name: overlord-release, kind: workload, federation: [ ` + federation + ` ], allow: [ ` + allow + ` ] }`
@@ -129,6 +129,9 @@ func TestWorkloadAptSign(t *testing.T) {
 	grant := `{ apt_sign: { key: apt-key, suites: [overlord] } }`
 	cases := map[string]struct{ clients, want string }{
 		"environment job, pinned workflow": {signer(release, grant), ""},
+		"legacy subject form":              {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/overlord:environment:release", workflow: .github/workflows/release.yml } }`, grant), ""},
+		"owner id without repo id":         {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas@80389571/overlord:environment:release", workflow: .github/workflows/release.yml } }`, grant), "job of a GitHub environment"},
+		"immutable branch subject":         {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas@80389571/overlord@1494274056:ref:refs/heads/main", workflow: .github/workflows/release.yml } }`, grant), "job of a GitHub environment"},
 		"pinned workflow without apt_sign": {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/sesame:ref:refs/heads/main", workflow: .github/workflows/ci.yaml } }`, ``), ""},
 		"k3s service account":              {signer(`{ oidc: { issuer: k3s, subject: s } }`, grant), "GitHub Actions token only"},
 		"Ed25519 key":                      {signer(`{ key: { public_key: "`+edKey+`" } }`, grant), "GitHub Actions token only"},

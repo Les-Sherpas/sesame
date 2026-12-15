@@ -51,6 +51,17 @@ func (s *Server) aptSign(w http.ResponseWriter, r *http.Request, auth authentica
 		in.Repo = own
 		c.event.Scope["repo"] = own
 	}
+	suites, err := aptsign.Suites(in.Release)
+	if err != nil {
+		s.refuse(w, c.event, http.StatusBadRequest, "release: "+err.Error())
+		return
+	}
+	c.event.Scope["suite"] = strings.Join(suites, ",")
+	if err := authz.AptSign(c.client, c.stepUp, in.Key, suites); err != nil {
+		s.refuse(w, c.event, http.StatusForbidden, err.Error())
+		return
+	}
+	// After authorization, so that a request refused for its key or suite keeps the token.
 	if c.client.Kind == registry.KindWorkload {
 		repo, tag, commit, err := s.runRelease(c, in.Repo, in.Tag, in.Commit)
 		if err != nil {
@@ -62,16 +73,6 @@ func (s *Server) aptSign(w http.ResponseWriter, r *http.Request, auth authentica
 	}
 	if !registry.ValidRepo(in.Repo) || in.Tag == "" || in.Commit == "" {
 		s.refuse(w, c.event, http.StatusBadRequest, "bad request: repo, tag and commit name the release being signed")
-		return
-	}
-	suites, err := aptsign.Suites(in.Release)
-	if err != nil {
-		s.refuse(w, c.event, http.StatusBadRequest, "release: "+err.Error())
-		return
-	}
-	c.event.Scope["suite"] = strings.Join(suites, ",")
-	if err := authz.AptSign(c.client, c.stepUp, in.Key, suites); err != nil {
-		s.refuse(w, c.event, http.StatusForbidden, err.Error())
 		return
 	}
 	if !s.throttle(w, c) {

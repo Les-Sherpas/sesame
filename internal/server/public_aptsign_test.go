@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	releaseSub      = "repo:Les-Sherpas/overlord:environment:release"
+	releaseSub      = "repo:Les-Sherpas@80389571/overlord@1494274056:environment:release"
 	releaseWorkflow = "Les-Sherpas/overlord/.github/workflows/release.yml"
 	releaseSHA      = "89abcdef0123456789abcdef0123456789abcdef"
 	overlordRelease = "Origin: apt.sherpas.com\nSuite: overlord\nCodename: overlord\nComponents: main\n"
@@ -189,14 +189,14 @@ func TestPublicAptSignRefusals(t *testing.T) {
 	}{
 		"wrong subject: a branch job outside the environment": {
 			func(f *actionsSignFixture) jwt.MapClaims {
-				return edit(f, func(c jwt.MapClaims) { c["sub"] = "repo:Les-Sherpas/overlord:ref:refs/heads/main" })
+				return edit(f, func(c jwt.MapClaims) { c["sub"] = "repo:Les-Sherpas@80389571/overlord@1494274056:ref:refs/heads/main" })
 			},
 			map[string]any{"tag": "v1.2.3"}, 401, "no workload federates",
 		},
 		"wrong repo: another repository's release environment": {
 			func(f *actionsSignFixture) jwt.MapClaims {
 				return edit(f, func(c jwt.MapClaims) {
-					c["sub"], c["repository"] = "repo:Les-Sherpas/mimic:environment:release", "Les-Sherpas/mimic"
+					c["sub"], c["repository"] = "repo:Les-Sherpas@80389571/mimic@1493000000:environment:release", "Les-Sherpas/mimic"
 					c["job_workflow_ref"] = "Les-Sherpas/mimic/.github/workflows/release.yml@refs/heads/main"
 				})
 			},
@@ -296,6 +296,10 @@ func TestPublicAptSignReleaseChecks(t *testing.T) {
 	f.gh.releaseErr = nil
 
 	auth := f.token(t, f.claims())
+	// A request refused for its suite keeps the token: it is spent only on a release check.
+	if rec := f.sign(auth, map[string]any{"tag": "v1.2.3", "release": []byte("Suite: mimic\n")}); rec.Code != 403 {
+		t.Fatalf("another suite: %d %s", rec.Code, rec.Body)
+	}
 	if rec := f.sign(auth, map[string]any{"tag": "v1.2.3"}); rec.Code != 200 {
 		t.Fatalf("first use: %d %s", rec.Code, rec.Body)
 	}

@@ -74,8 +74,11 @@ var (
 	// Claims the verifier checks itself; matching them in the registry would be misleading.
 	reservedClaims = []string{"iss", "sub", "aud", "exp", "iat", "nbf", "jti"}
 	workflowPath   = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$`)
-	// The sub GitHub gives a job that runs in an environment, whatever its trigger.
-	environmentSubject = regexp.MustCompile(`^repo:[A-Za-z0-9-]+/[A-Za-z0-9_.-]+:environment:[^:]+$`)
+	// The sub GitHub gives a job that runs in an environment, whatever its trigger: legacy
+	// repo:<owner>/<repo>:…, or immutable repo:<owner>@<owner id>/<repo>@<repo id>:…, the
+	// default for repositories created, renamed or transferred since 2026-07-15
+	// (GET /repos/{r}/actions/oidc/customization/sub prints the prefix a repository uses).
+	environmentSubject = regexp.MustCompile(`^repo:([A-Za-z0-9-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9-]+@[0-9]+/[A-Za-z0-9_.-]+@[0-9]+):environment:[^:]+$`)
 )
 
 // BrokerIAMUser is the IAM user the broker assumes its roles as (internal/awssts). No
@@ -236,7 +239,7 @@ func (f *Federation) aptSignIdentity(issuerURLs map[string]string) error {
 		return fmt.Errorf("a workload holding apt_sign proves itself with a GitHub Actions token only (an oidc entry of the issuer %s): drop this entry or the apt_sign grant", GitHubActionsIssuerURL)
 	}
 	if !environmentSubject.MatchString(o.Subject) {
-		return fmt.Errorf("subject %q: a workload holding apt_sign is a job of a GitHub environment, repo:<owner>/<repo>:environment:<name>, whose approval gates the signature", o.Subject)
+		return fmt.Errorf("subject %q: a workload holding apt_sign is a job of a GitHub environment, repo:<owner>@<owner id>/<repo>@<repo id>:environment:<name> (or the legacy repo:<owner>/<repo>:environment:<name>), whose approval gates the signature", o.Subject)
 	}
 	if o.Workflow == "" {
 		return errors.New("a workload holding apt_sign pins the workflow file its job runs: set workflow: .github/workflows/<file>.yml")

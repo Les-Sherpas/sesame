@@ -147,7 +147,8 @@ func lifetime(c jwt.Claims, limit time.Duration) error {
 
 // workflowMatches holds when no workflow is pinned, or when the token's job runs that
 // workflow file of its own repository at the ref the run was triggered on:
-// job_workflow_ref is <repository>/<workflow>@<ref>.
+// job_workflow_ref is <repository>/<workflow>@<ref>. It compares the triggering ref, not
+// job_workflow_sha: the file is the one at that ref when the run started.
 func workflowMatches(claims jwt.MapClaims, workflow string) bool {
 	if workflow == "" {
 		return true
