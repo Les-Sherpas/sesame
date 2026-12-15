@@ -161,7 +161,18 @@ func (m *Minter) call(ctx context.Context, method, path, bearer string, body []b
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(b, &e)
-		return fmt.Errorf("github %s %s: HTTP %d: %s", method, path, resp.StatusCode, e.Message)
+		return &StatusError{Method: method, Path: path, Status: resp.StatusCode, Message: e.Message}
 	}
 	return json.Unmarshal(b, out)
+}
+
+// StatusError is a GitHub answer other than the one a call expected.
+type StatusError struct {
+	Method, Path string
+	Status       int
+	Message      string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("github %s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Message)
 }

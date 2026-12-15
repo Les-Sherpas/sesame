@@ -207,3 +207,27 @@ func TestLiveRegistry(t *testing.T) {
 		t.Fatal(faults)
 	}
 }
+
+func TestAptSignIsTagOnlyAndNeverAStatic(t *testing.T) {
+	base := `
+static_secrets:
+  - { name: apt-key, kind: gpg-key, owner: o, rotate_by: 2027-06-01 }
+clients:
+`
+	for _, events := range []string{"[tag, manual]", "[manual]", "[push]", "[cron, tag]"} {
+		_, err := Parse([]byte(base + `  - { name: mimic, kind: ci-repo, handle_events: ` + events + `, allow: [ { apt_sign: { key: apt-key, suites: [mimic] } } ] }`))
+		if err == nil || !strings.Contains(err.Error(), "signs only from tag pipelines") {
+			t.Errorf("handle_events %s: %v", events, err)
+		}
+	}
+	if _, err := Parse([]byte(base + `  - { name: mimic:publish, kind: ci-repo, handle_events: [tag], allow: [ { apt_sign: { key: apt-key, suites: [mimic] } } ] }`)); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Parse([]byte(base + `  - { name: mimic, kind: ci-repo, handle_events: [tag], allow: [ { static: { name: apt-key } } ] }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := r.CIGPGKeys(); len(f) != 1 || !strings.Contains(f[0].Error(), "mimic:publish") {
+		t.Fatalf("CIGPGKeys = %v", f)
+	}
+}

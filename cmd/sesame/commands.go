@@ -175,6 +175,9 @@ func cmdAptSign(ctx context.Context, c *client.Client, args []string, getenv fun
 	release := fs.String("release", "", "the Release file to sign")
 	inRelease := fs.String("inrelease", "", "where to write the clearsigned InRelease")
 	releaseGPG := fs.String("release-gpg", "", "where to write the detached Release.gpg")
+	tag := fs.String("tag", getenv("CI_COMMIT_TAG"), "the release tag being published (default $CI_COMMIT_TAG)")
+	commit := fs.String("commit", getenv("CI_COMMIT_SHA"), "the commit the tag points at (default $CI_COMMIT_SHA)")
+	repo := fs.String("repo", "", "the repository of the release (default: the client's own)")
 	bg := breakGlass(fs)
 	if err := fs.Parse(rest); err != nil {
 		return err
@@ -195,7 +198,10 @@ func cmdAptSign(ctx context.Context, c *client.Client, args []string, getenv fun
 		return fmt.Errorf("%s: over %d bytes", *release, aptsign.MaxRelease)
 	}
 	stepUp(c, *bg, getenv)
-	sig, err := c.AptSign(ctx, key, b)
+	if *tag == "" || *commit == "" {
+		return errors.New("apt-sign needs the release tag and commit: run it in a tag pipeline, or pass --tag and --commit")
+	}
+	sig, err := c.AptSign(ctx, key, *repo, *tag, *commit, b)
 	if err != nil {
 		return err
 	}
@@ -285,6 +291,9 @@ func cmdRegistry(args []string, stdout io.Writer) error {
 	}
 	if faults := r.TagOnlyWrites(); len(faults) != 0 {
 		return fmt.Errorf("registry: write statics on tag or manual events only:\n%w", errors.Join(faults...))
+	}
+	if faults := r.CIGPGKeys(); len(faults) != 0 {
+		return fmt.Errorf("registry: a CI client signs through apt_sign, never with a gpg-key it holds:\n%w", errors.Join(faults...))
 	}
 	fmt.Fprintf(stdout, "ok: %d issuers, %d clients, %d static secrets, %d aws roles, %d registered\n",
 		len(r.Issuers), len(r.Clients), len(r.StaticSecrets), len(r.AWSRoles), len(r.Registered))

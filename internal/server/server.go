@@ -43,6 +43,7 @@ const (
 
 type GitHubMinter interface {
 	Mint(ctx context.Context, key *rsa.PrivateKey, repo string, perms map[string]string) (*github.Token, error)
+	VerifyRelease(ctx context.Context, key *rsa.PrivateKey, repo, tag, commit string) (*github.Release, error)
 }
 
 type AWSVendor interface {

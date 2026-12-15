@@ -132,6 +132,9 @@ type AptSignature struct {
 	ReleaseGPG  string `json:"release_gpg"`
 	Fingerprint string `json:"fingerprint"`
 	Suite       string `json:"suite"`
+	Repo        string `json:"repo"`
+	Tag         string `json:"tag"`
+	Commit      string `json:"commit"`
 }
 
 type WhoAmI struct {
@@ -164,9 +167,10 @@ func (c *Client) Secret(ctx context.Context, name string) (*Secret, error) {
 }
 
 // AptSign has the broker sign an apt Release file with the gpg-key static secret key.
-func (c *Client) AptSign(ctx context.Context, key string, release []byte) (*AptSignature, error) {
+// The release is named by repo (empty: the client's own), tag and the commit the tag points at.
+func (c *Client) AptSign(ctx context.Context, key, repo, tag, commit string, release []byte) (*AptSignature, error) {
 	var out AptSignature
-	return &out, c.do(ctx, http.MethodPost, "/v1/apt/sign", map[string]any{"key": key, "release": release}, &out)
+	return &out, c.do(ctx, http.MethodPost, "/v1/apt/sign", map[string]any{"key": key, "release": release, "repo": repo, "tag": tag, "commit": commit}, &out)
 }
 
 func (c *Client) WhoAmI(ctx context.Context) (*WhoAmI, error) {

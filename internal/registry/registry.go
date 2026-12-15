@@ -607,6 +607,11 @@ func (c Client) validateGrant(g Grant, wild wildcards, statics map[string]Static
 		if c.Kind == KindWorkload {
 			return errors.New("a workload signs nothing: the public listener has no apt signing route")
 		}
+		// A handle exposed on manual, push or cron reaches pipelines of any branch, whose
+		// configuration nobody reviewed: apt signs root installs, so only tag pipelines sign.
+		if c.Kind == KindCIRepo && !slices.Equal(c.HandleEvents, []string{"tag"}) {
+			return fmt.Errorf("apt_sign: handle_events %v: a CI client signs only from tag pipelines; give apt_sign to a %s:publish client with handle_events [tag]", c.HandleEvents, RepoOf(c.Name))
+		}
 		if g.AptSign.Key == Wildcard {
 			if wild == noWildcard {
 				return errors.New(`apt_sign key "*" is for operators only`)
@@ -659,6 +664,27 @@ func scopeOf(s StaticSecret) string {
 		return "kind " + s.Kind
 	}
 	return "kind " + s.Kind + ", scopes " + strings.Join(s.Scopes, ",")
+}
+
+// CIGPGKeys lists the CI clients granted a gpg-key static by name. `sesame registry check`
+// refuses the grant (the broker still vends it, so that a client moves to apt_sign first):
+// a CI client signs through apt_sign, which checks the release it publishes.
+func (r *Registry) CIGPGKeys() []error {
+	var errs []error
+	for _, c := range r.Clients {
+		if !c.IsCI() {
+			continue
+		}
+		for _, g := range c.Allow {
+			if g.Static == nil {
+				continue
+			}
+			if s, ok := r.Static(g.Static.Name); ok && s.Kind == KindGPGKey {
+				errs = append(errs, fmt.Errorf("client %q: static %q is a gpg-key: replace the grant with apt_sign on a %s:publish client with handle_events [tag]", c.Name, s.Name, RepoOf(c.Name)))
+			}
+		}
+	}
+	return errs
 }
 
 // TagOnlyWrites lists the clients that break the rule "write statics on tag or manual
