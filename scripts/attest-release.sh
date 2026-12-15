@@ -13,13 +13,16 @@
 # Consumers check all of it with scripts/verify-release.sh and cosign.pub.
 #
 # Environment: CI_COMMIT_TAG, CI_COMMIT_SHA, CI_PIPELINE_URL, CI_PIPELINE_CREATED (Woodpecker),
-# COSIGN_KEY, IMAGE_REPO (default ghcr.io/les-sherpas), registry credentials in DOCKER_CONFIG,
+# COSIGN_KEY, BROKER_IMAGE and SESAME_IMAGE (the repositories below), registry credentials in DOCKER_CONFIG,
 # AWS credentials and AWS_REGION for the KMS key. TOOLS_DIR holds cosign, syft and crane
 # (install-release-tools.sh).
 set -euo pipefail
 
 : "${CI_COMMIT_TAG:?}" "${CI_COMMIT_SHA:?}" "${CI_PIPELINE_URL:?}" "${COSIGN_KEY:?}" "${TOOLS_DIR:?}"
-IMAGE_REPO=${IMAGE_REPO:-ghcr.io/les-sherpas}
+# The broker is private (ECR, eu-west-3); the client is public (ECR Public): CI steps and the
+# CI hosts pull it without a credential.
+BROKER_IMAGE=${BROKER_IMAGE:-226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker}
+SESAME_IMAGE=${SESAME_IMAGE:-public.ecr.aws/les-sherpas/sesame}
 DIST=${DIST:-dist}
 SOURCE_REPO=https://github.com/Les-Sherpas/sesame
 export PATH="$TOOLS_DIR:$PATH"
@@ -55,11 +58,13 @@ trap 'rm -rf "$work"' EXIT
 # Each image was built to $DIST/<name>.tar (kaniko --no-push). crane push prints the
 # pushed digest: that digest is what gets signed, never one read back from the tag.
 for name in sesame-broker sesame; do
-	pushed=$(crane push "$DIST/$name.tar" "$IMAGE_REPO/$name:$CI_COMMIT_TAG")
+	repo=$BROKER_IMAGE
+	[[ $name == sesame ]] && repo=$SESAME_IMAGE
+	pushed=$(crane push "$DIST/$name.tar" "$repo:$CI_COMMIT_TAG")
 	digest=${pushed##*@}
 	[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "crane push of $name printed $pushed, not a digest" >&2; exit 1; }
 	rm -f "$DIST/$name.tar"
-	ref="$IMAGE_REPO/$name@$digest"
+	ref="$repo@$digest"
 	syft scan "registry:$ref" -q -o "spdx-json=$work/$name.spdx.json"
 	provenance "$ref" >"$work/$name.provenance.json"
 	cosign sign "${sign[@]}" "$ref"

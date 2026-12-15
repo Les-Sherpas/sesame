@@ -210,10 +210,10 @@ prints the `public_key` line for the registry. `sesame whoami` on the public rou
 
 - `platform/image-updater`: a projected ServiceAccount token (audience `https://sesame.sherpas.com`,
   600 s) at `/var/run/secrets/sesame/token`; an init container copies `sesame` from the
-  digest-pinned public image into an `emptyDir`; the ghcr registry's credentials become
-  `ext:<script>` (with `credsexpire`) whose script prints
-  `loup-peluso:$(sesame get github-packages-read)` (the token's owner). No registry credential
-  is stored in the cluster.
+  digest-pinned public image into an `emptyDir`; the ECR registry's credentials become
+  `ext:<script>` (with `credsexpire`) whose script runs `sesame ecr-login ecr-pull-flock`, which
+  prints `AWS:<password>` for the AWS role `ecr-pull-flock` (read on `flock`). No registry
+  credential is stored in the cluster.
 - `apps/sesame`: Service port `public` 8080, the Ingress above, the ingress NetworkPolicy opened to
   Traefik on 8080 only, `PUBLIC_ADDR`/`PUBLIC_URL` env.
 - `sherpas-infrastructure`: `sesame.sherpas.com` in `environments/aws/k3s/dns.tf`, the `k3s`

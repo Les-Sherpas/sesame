@@ -151,6 +151,29 @@ func TestProtectedRepoGrantsAccepted(t *testing.T) {
 	}
 }
 
+// A read-token is read-only by its kind; it is checked like any static and declares no scopes.
+func TestReadTokenStatic(t *testing.T) {
+	ok := `
+static_secrets:
+  - { name: npm-read, kind: read-token, owner: loup-peluso, rotate_by: 2027-06-01 }
+clients:
+`
+	if _, err := Parse([]byte(ok)); err != nil {
+		t.Fatal(err)
+	}
+	for name, bad := range map[string]string{
+		"scopes":     strings.Replace(ok, "kind: read-token,", "kind: read-token, scopes: [read:packages],", 1),
+		"rotate_by":  strings.Replace(ok, "2027-06-01", "soon", 1),
+		"bad owner":  strings.Replace(ok, "loup-peluso", "-x-", 1),
+		"bad name":   strings.Replace(ok, "npm-read", "npm read", 1),
+		"duplicated": strings.Replace(ok, "clients:", "  - { name: npm-read, kind: read-token, owner: o, rotate_by: 2027-06-01 }\nclients:", 1),
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("%s: Parse accepted %s", name, bad)
+		}
+	}
+}
+
 func TestRejectsBadRotateBy(t *testing.T) {
 	bad := strings.Replace(base, "rotate_by: 2027-06-01 }\n  - { name: pkg-write", "rotate_by: next-year }\n  - { name: pkg-write", 1)
 	if _, err := Parse([]byte(bad)); err == nil {

@@ -6,7 +6,7 @@ Registry: `machine-credentials.yaml` in `sherpas-infrastructure`. Deployment: `a
 
 - `cmd/sesame-broker`: a Headscale node (`tag:sesame`, ports 443 and 80 over WireGuard only) vending 1 h single-repository
   GitHub App tokens, STS credentials of the `/sesame/` roles, and custodied static secrets.
-- `cmd/sesame`: `sesame mint | aws | get | apt-sign | whoami | ls | registry check`, operator `sesame admin`, and `sesame proxy` on CI nodes.
+- `cmd/sesame`: `sesame mint | aws | ecr-login | get | apt-sign | whoami | ls | registry check`, operator `sesame admin`, and `sesame proxy` on CI nodes.
 - `web/`: a read-only web UI (React, TypeScript, Zod), embedded in the broker and served at
   `https://sesame.nodes.sherpas.com/ui/` to registered operators. It reads `GET /v1/whoami` and `GET /v1/registry` (names,
   grants, rotation dates, what is loaded; never a credential or handle).
@@ -19,6 +19,19 @@ A CI node is admitted only if its tags are exactly `[tag:woodpecker]`, and then 
 connects only if the name resolves inside the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); set it
 to reach a CI node's `sesame proxy` (`http://172.17.0.1:1055`). `sesame aws <role> --export` prints
 `export` lines for `eval` and refuses any value outside the STS alphabet `[A-Za-z0-9/+=]`.
+
+`sesame ecr-login <role>` takes the role's credentials from the broker (same grants and proofs as
+`sesame aws`), calls ECR `GetAuthorizationToken` in eu-west-3 (`--public`: ECR Public, us-east-1,
+for `public.ecr.aws`) and prints `AWS:<password>`, the line Argo CD Image Updater's `ext:`
+credentials read. `--password-only` prints the password alone, for a registry login:
+
+```bash
+sesame ecr-login image-push-sesame --password-only | crane auth login 226016658082.dkr.ecr.eu-west-3.amazonaws.com -u AWS --password-stdin
+sesame ecr-login image-push-sesame --public --password-only | crane auth login public.ecr.aws -u AWS --password-stdin
+```
+
+The password lasts 12 hours. The role needs `ecr:GetAuthorizationToken` (with `--public`,
+`ecr-public:GetAuthorizationToken` and `sts:GetServiceBearerToken`).
 
 ## Operator scope and break-glass
 
@@ -140,8 +153,9 @@ to `--target` (`sesame.nodes.sherpas.com:443`) in TLS, verified against the syst
 - a workload holds a static secret that is not read-only (below).
 
 **Write statics on tag or manual events only.** A client whose `handle_events` hold `push`, `cron`
-or `pull_request` may hold only read-only static secrets: a `github-pat-classic` whose every scope is
-`read:packages`, `read:org` or `read:user`. Anything else can write: another scope, a PAT without
+or `pull_request` may hold only read-only static secrets: a `read-token` (a random bearer token its
+service accepts for reads only, such as the npm.sherpas.com read token; it declares no `scopes`), or a
+`github-pat-classic` whose every scope is `read:packages`, `read:org` or `read:user`. Anything else can write: another scope, a PAT without
 scopes, a `gpg-key`, a static `*`, and any other kind, known or not. A repository that publishes gets
 a second client, `<repo>:publish`, with `handle_events: [tag]` (Woodpecker secret
 `sesame_client_publish`); its push client keeps its reads and deploy roles. `sesame registry check`
@@ -163,8 +177,9 @@ sesame whoami                                     # on a laptop in group:humans:
 sesame mint homebrew-tap --perm contents=write    # prints a 1 h token
 ```
 
-Images: `ghcr.io/les-sherpas/sesame-broker` (private) and `ghcr.io/les-sherpas/sesame` (public), both
-pinned by digest by their consumers. A `v*` tag publishes them and the `sesame-darwin-arm64` release asset.
+Images: `226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker` (private) and
+`public.ecr.aws/les-sherpas/sesame` (public), both pinned by digest by their consumers. A `v*` tag
+publishes them and the `sesame-darwin-arm64` release asset.
 
 ## Workload access
 
@@ -184,7 +199,7 @@ Callers outside the tailnet use the public listener (`PUBLIC_ADDR`, behind the c
 Issuers are declared once under `issuers:`, with an inline `jwks` (k3s:
 `kubectl get --raw /openid/v1/jwks`, updated when the cluster's signing key rotates) or a `jwks_uri`.
 A workload never holds a `*` grant and writes no protected repository; it holds a static only when
-every scope of it is `read:`, and never a `gpg-key`. Each identity belongs to one workload, and an
+it is read-only (a `read-token`, or a PAT whose every scope is `read:`), and never a `gpg-key`. Each identity belongs to one workload, and an
 OIDC identity is its issuer and subject whatever its claims. An `aws` entry never names a role in
 `aws_roles` (the broker vends it: its sessions would prove the workload) nor the broker's IAM user
 `sesame`.
@@ -204,7 +219,8 @@ every image digest; the release tools in `scripts/install-release-tools.sh` are 
 
 `.woodpecker/release.yaml` signs both images and `sesame-darwin-arm64` with the KMS key
 `alias/sesame-release-signing` (AWS role `sesame-signer`, vended to the `sesame` client on tags only),
-pushes the images itself from kaniko's tarballs (no credential is written to the workspace), stamps
+pushes the images itself from kaniko's tarballs (no credential is written to the workspace) as the
+AWS role `image-push-sesame`, logged in by `sesame ecr-login` built from the tag's own source, stamps
 the commit into both binaries (`sesame version --commit`) and the images' `org.opencontainers.image.revision`,
 and attaches a signed SPDX SBOM and SLSA v1 provenance to each (`scripts/attest-release.sh`). The
 public key is `cosign.pub`. Nothing is written to the public transparency log.
@@ -212,8 +228,8 @@ public key is `cosign.pub`. Nothing is written to the public transparency log.
 **Before taking a new pin**, of an image digest or of the darwin asset, run (cosign v3, jq, gh):
 
 ```bash
-scripts/verify-release.sh image ghcr.io/les-sherpas/sesame@sha256:<digest> v<tag>
-scripts/verify-release.sh image ghcr.io/les-sherpas/sesame-broker@sha256:<digest> v<tag>
+scripts/verify-release.sh image public.ecr.aws/les-sherpas/sesame@sha256:<digest> v<tag>
+scripts/verify-release.sh image 226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker@sha256:<digest> v<tag>   # after a registry login
 scripts/verify-release.sh darwin v<tag>
 ```
 

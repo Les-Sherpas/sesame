@@ -3,7 +3,7 @@
 # an image digest (gitops, infrastructure, a .woodpecker step) or the darwin asset (the
 # macOS golden image).
 #
-#   scripts/verify-release.sh image ghcr.io/les-sherpas/sesame@sha256:<digest> [v<tag>]
+#   scripts/verify-release.sh image public.ecr.aws/les-sherpas/sesame@sha256:<digest> [v<tag>]
 #   scripts/verify-release.sh darwin v<tag> [dir]
 #
 # image:  the digest is signed by the release key, and carries a signed SLSA provenance
@@ -12,6 +12,9 @@
 #         they are already there, checks SHA256SUMS, the signature bundle and the signed
 #         provenance and SBOM of sesame-darwin-arm64.
 #
+# The broker image, 226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker, is private:
+# log in first (`aws ecr get-login-password --region eu-west-3`, or `sesame ecr-login <role>
+# --password-only`, piped to `docker login -u AWS --password-stdin` on that registry).
 # Needs cosign v3 (brew install cosign), jq, and gh for the darwin download. The key is
 # cosign.pub at the root of this repository (override with COSIGN_PUB). The release signs
 # without the public transparency log, hence --insecure-ignore-tlog: the trust is the
@@ -43,7 +46,7 @@ check_provenance() {
 case ${1:-} in
 image)
 	ref=${2:-}
-	[[ $ref == "${IMAGE_REPO:-ghcr.io/les-sherpas}"/sesame@sha256:* || $ref == "${IMAGE_REPO:-ghcr.io/les-sherpas}"/sesame-broker@sha256:* ]] || usage
+	[[ $ref == "${SESAME_IMAGE:-public.ecr.aws/les-sherpas/sesame}"@sha256:* || $ref == "${BROKER_IMAGE:-226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker}"@sha256:* ]] || usage
 	[[ $ref =~ @sha256:[0-9a-f]{64}$ ]] || usage
 	cosign verify "${verify[@]}" "$ref" >/dev/null
 	echo "signature: ok"
