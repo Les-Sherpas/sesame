@@ -183,7 +183,10 @@ Validation (all at parse, so `sesame registry check` and every reload enforce it
   `public_key` in two entries is an error.
 - Grants keep every existing non-operator rule: no `*`, nothing above the App's permissions, and
   on a protected repository read only (a workload is never a repository's release client).
-- A workload holds no `apt_sign` grant, and only read-only static secrets (a `read-token`, or a
+- A workload holds an `apt_sign` grant only when every identity it has is a GitHub Actions job of
+  an environment (`subject: repo:<owner>@<owner id>/<repo>@<repo id>:environment:<name>`, or the legacy
+  `repo:<owner>/<repo>:environment:<name>`) running a pinned workflow file
+  (`workflow:`); see README, "Workload access". It holds only read-only static secrets (a `read-token`, or a
   `github-pat-classic` whose every scope is `read:packages`, `read:org` or `read:user`) or
   `workload-secret` statics. A `workload-secret` is a random secret a team's own services share to
   authenticate one another (a cron or webhook header, no `scopes`): it can authorize writes on those

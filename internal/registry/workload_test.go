@@ -117,13 +117,49 @@ func TestWorkloadRejects(t *testing.T) {
 	}
 }
 
-// An apt_sign grant that is valid for an operator is refused to a workload: the public
-// listener has no apt signing route.
-func TestWorkloadRefusesAptSign(t *testing.T) {
-	_, err := Parse([]byte(issuersYAML(t) + p2base + `
-  - { name: w, kind: workload, federation: [ { oidc: { issuer: k3s, subject: s } } ], allow: [ { apt_sign: { key: apt-key, suites: [stable] } } ] }`))
-	if err == nil || !strings.Contains(err.Error(), "a workload signs nothing") {
-		t.Fatalf("err = %v", err)
+// A workload signs apt Releases only as a GitHub Actions job of an environment running a
+// pinned workflow file: every identity it holds must be one, since any of them reaches
+// the grant.
+func TestWorkloadAptSign(t *testing.T) {
+	const release = `{ oidc: { issuer: gha, subject: "repo:Les-Sherpas@80389571/overlord@1494274056:environment:release", claims: { repository_owner_id: "80389571" }, workflow: .github/workflows/release.yml } }`
+	signer := func(federation, allow string) string {
+		return `
+  - { name: overlord-release, kind: workload, federation: [ ` + federation + ` ], allow: [ ` + allow + ` ] }`
+	}
+	grant := `{ apt_sign: { key: apt-key, suites: [overlord] } }`
+	cases := map[string]struct{ clients, want string }{
+		"environment job, pinned workflow": {signer(release, grant), ""},
+		"legacy subject form":              {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/overlord:environment:release", workflow: .github/workflows/release.yml } }`, grant), ""},
+		"owner id without repo id":         {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas@80389571/overlord:environment:release", workflow: .github/workflows/release.yml } }`, grant), "job of a GitHub environment"},
+		"immutable branch subject":         {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas@80389571/overlord@1494274056:ref:refs/heads/main", workflow: .github/workflows/release.yml } }`, grant), "job of a GitHub environment"},
+		"pinned workflow without apt_sign": {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/sesame:ref:refs/heads/main", workflow: .github/workflows/ci.yaml } }`, ``), ""},
+		"k3s service account":              {signer(`{ oidc: { issuer: k3s, subject: s } }`, grant), "GitHub Actions token only"},
+		"Ed25519 key":                      {signer(`{ key: { public_key: "`+edKey+`" } }`, grant), "GitHub Actions token only"},
+		"AWS role":                         {signer(`{ aws: { role_arn: "arn:aws:iam::226016658082:role/r" } }`, grant), "GitHub Actions token only"},
+		"a second, non-GitHub identity":    {signer(release+`, { key: { public_key: "`+edKey+`" } }`, grant), "GitHub Actions token only"},
+		"branch subject":                   {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/overlord:ref:refs/heads/main", workflow: .github/workflows/release.yml } }`, grant), "job of a GitHub environment"},
+		"pull request subject":             {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/overlord:pull_request", workflow: .github/workflows/release.yml } }`, grant), "job of a GitHub environment"},
+		"no workflow":                      {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/overlord:environment:release" } }`, grant), "pins the workflow file"},
+		"workflow outside .github":         {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/overlord:environment:release", workflow: release.yml } }`, grant), "must match"},
+		"workflow with a ref":              {signer(`{ oidc: { issuer: gha, subject: "repo:Les-Sherpas/overlord:environment:release", workflow: .github/workflows/release.yml@refs/heads/main } }`, grant), "must match"},
+		"workflow on a k3s identity":       {signer(`{ oidc: { issuer: k3s, subject: s, workflow: .github/workflows/release.yml } }`, ``), "only a federation of the GitHub Actions issuer"},
+		"wildcard suite":                   {signer(release, `{ apt_sign: { key: apt-key, suites: ["*"] } }`), "for operators only"},
+		"wildcard key":                     {signer(release, `{ apt_sign: { key: "*", suites: [overlord] } }`), "for operators only"},
+		"a static gpg-key besides":         {signer(release, grant+`, { static: { name: apt-key } }`), "a workload gets only a read-only static secret"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(issuersYAML(t) + p2base + tc.clients))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 

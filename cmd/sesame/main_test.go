@@ -294,6 +294,28 @@ func TestAptSign(t *testing.T) {
 	}
 }
 
+// A workload's apt-sign sends what it was given: the broker takes the repository and
+// commit, and on a tag run the tag, from the job's token.
+func TestWorkloadAptSign(t *testing.T) {
+	var s seen
+	dir := t.TempDir()
+	tok, rel := filepath.Join(dir, "token"), filepath.Join(dir, "Release")
+	os.WriteFile(tok, []byte("eyJ.token.sig"), 0o600)
+	os.WriteFile(rel, []byte("Suite: overlord\n"), 0o644)
+	c := &client.Client{BaseURL: broker(t, &s).URL, Prover: client.K8sToken{Path: tok}, HTTP: http.DefaultClient}
+	args := []string{"apt-signing-key", "--release", rel, "--inrelease", filepath.Join(dir, "InRelease"), "--release-gpg", filepath.Join(dir, "Release.gpg")}
+	var out bytes.Buffer
+	if err := cmdAptSign(context.Background(), c, append(args, "--tag", "v1.2.3"), func(string) string { return "" }, &out); err != nil {
+		t.Fatal(err)
+	}
+	if s.auth != "Bearer eyJ.token.sig" || s.body["tag"] != "v1.2.3" || s.body["commit"] != "" || s.body["repo"] != "" {
+		t.Fatalf("auth %q body %v", s.auth, s.body)
+	}
+	if err := cmdAptSign(context.Background(), c, args, func(string) string { return "" }, &out); err != nil || s.body["tag"] != "" {
+		t.Fatalf("a tag run's apt-sign: %v, body %v", err, s.body)
+	}
+}
+
 // testAgent serves an ssh-agent holding one P-256 key on a socket short enough for macOS.
 func testAgent(t *testing.T) string {
 	t.Helper()

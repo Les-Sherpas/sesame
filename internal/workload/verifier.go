@@ -33,6 +33,8 @@ type Identity struct {
 	Auth    string `json:"auth,omitempty"`
 	Issuer  string `json:"issuer,omitempty"`
 	Subject string `json:"subject,omitempty"`
+	// Run is the job a GitHub Actions token names; nil for any other proof.
+	Run *ActionsRun `json:"-"`
 }
 
 type Verifier struct {

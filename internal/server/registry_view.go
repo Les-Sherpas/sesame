@@ -48,12 +48,14 @@ type clientView struct {
 }
 
 // federationView is one identity of a workload, tagged by type: oidc carries issuer
-// (the issuer's name), subject and claims, aws carries role_arn, key carries public_key.
+// (the issuer's name), subject, claims and workflow, aws carries role_arn, key carries
+// public_key.
 type federationView struct {
 	Type      string            `json:"type"`
 	Issuer    string            `json:"issuer,omitempty"`
 	Subject   string            `json:"subject,omitempty"`
 	Claims    map[string]string `json:"claims,omitempty"`
+	Workflow  string            `json:"workflow,omitempty"`
 	RoleARN   string            `json:"role_arn,omitempty"`
 	PublicKey string            `json:"public_key,omitempty"`
 }
@@ -63,7 +65,7 @@ func federationViews(fs []registry.Federation) []federationView {
 	for _, f := range fs {
 		switch {
 		case f.OIDC != nil:
-			out = append(out, federationView{Type: "oidc", Issuer: f.OIDC.Issuer, Subject: f.OIDC.Subject, Claims: maps.Clone(f.OIDC.Claims)})
+			out = append(out, federationView{Type: "oidc", Issuer: f.OIDC.Issuer, Subject: f.OIDC.Subject, Claims: maps.Clone(f.OIDC.Claims), Workflow: f.OIDC.Workflow})
 		case f.AWS != nil:
 			out = append(out, federationView{Type: "aws", RoleARN: f.AWS.RoleARN})
 		case f.Key != nil:

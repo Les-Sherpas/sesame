@@ -628,9 +628,6 @@ func (c Client) validateGrant(g Grant, wild wildcards, statics map[string]Static
 		if c.Kind == KindCIRepoPR {
 			return errors.New("a pull-request client signs nothing")
 		}
-		if c.Kind == KindWorkload {
-			return errors.New("a workload signs nothing: the public listener has no apt signing route")
-		}
 		// A handle exposed on manual, push or cron reaches pipelines of any branch, whose
 		// configuration nobody reviewed: apt signs root installs, so only tag pipelines sign.
 		if c.Kind == KindCIRepo && !slices.Equal(c.HandleEvents, []string{"tag"}) {

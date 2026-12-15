@@ -122,12 +122,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/registry", s.registryView)
 	mux.Handle("GET /ui/", s.UI)
 	mux.Handle("GET /{$}", http.RedirectHandler("/ui/", http.StatusFound))
-	mux.HandleFunc("POST /v1/apt/sign", s.aptSign)
 	return s.wrap(mux, false)
 }
 
-// PublicHandler serves the public listener: the vending routes and whoami, for workloads
-// only. Nothing an operator reads is routed here.
+// PublicHandler serves the public listener: the vending routes, apt signing and whoami,
+// for workloads only. Nothing an operator reads is routed here.
 func (s *Server) PublicHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.vend(mux, s.authenticateWorkload)
@@ -139,6 +138,7 @@ func (s *Server) vend(mux *http.ServeMux, auth authenticator) {
 	mux.HandleFunc("POST /v1/github/token", func(w http.ResponseWriter, r *http.Request) { s.githubToken(w, r, auth) })
 	mux.HandleFunc("POST /v1/aws/creds", func(w http.ResponseWriter, r *http.Request) { s.awsCreds(w, r, auth) })
 	mux.HandleFunc("GET /v1/secret/{name}", func(w http.ResponseWriter, r *http.Request) { s.secret(w, r, auth) })
+	mux.HandleFunc("POST /v1/apt/sign", func(w http.ResponseWriter, r *http.Request) { s.aptSign(w, r, auth) })
 }
 
 // wrap gives every request an ID and sets Cache-Control: no-store on every response
@@ -186,6 +186,8 @@ type call struct {
 	body   []byte
 	stepUp bool
 	event  audit.Event
+	// proof is what a workload's proof established; zero on the tailnet.
+	proof workload.Identity
 }
 
 // authenticate names the caller, reads the body (at most limit bytes) and checks a
@@ -282,7 +284,7 @@ func (s *Server) authenticateWorkload(w http.ResponseWriter, r *http.Request, en
 		return nil, false
 	}
 	ev.Client = client.Name
-	c := &call{snap: snap, client: client, event: ev}
+	c := &call{snap: snap, client: client, event: ev, proof: id}
 	if !s.readBody(w, r, c, limit) {
 		return nil, false
 	}
