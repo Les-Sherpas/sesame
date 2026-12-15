@@ -284,8 +284,9 @@ sesame mint homebrew-tap --perm contents=write    # prints a 1 h token
 ```
 
 Images: `226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker` (private) and
-`public.ecr.aws/q8n4g4f2/sesame` (public), both pinned by digest by their consumers. A `v*` tag
-publishes them and the `sesame-darwin-arm64` release asset.
+`public.ecr.aws/q8n4g4f2/sesame` (public, one index over linux/amd64 and linux/arm64), both pinned
+by digest by their consumers. A `v*` tag publishes them and the release assets
+`sesame-darwin-arm64`, `sesame-linux-amd64` and `sesame-linux-arm64`.
 
 ## Workload access
 
@@ -331,20 +332,24 @@ history and the tree (`.gitleaks.toml`), govulncheck, and osv-scanner on `go.mod
 `web/pnpm-lock.yaml`. Renovate (`renovate.json`) pins and bumps the Go modules, the npm packages and
 every image digest; the release tools in `scripts/install-release-tools.sh` are bumped by hand.
 
-`.woodpecker/release.yaml` signs both images and `sesame-darwin-arm64` with the KMS key
+`.woodpecker/release.yaml` signs both images and the three binaries with the KMS key
 `alias/sesame-release-signing` (AWS role `sesame-signer`, vended to the `sesame` client on tags only),
 pushes the images itself from kaniko's tarballs (no credential is written to the workspace) as the
 AWS role `image-push-sesame`, logged in by `sesame ecr-login` built from the tag's own source, stamps
-the commit into both binaries (`sesame version --commit`) and the images' `org.opencontainers.image.revision`,
+the commit into the binaries (`sesame version --commit`) and the images' `org.opencontainers.image.revision`,
 and attaches a signed SPDX SBOM and SLSA v1 provenance to each (`scripts/attest-release.sh`). The
-public key is `cosign.pub`. Nothing is written to the public transparency log.
+client image is built once per platform on the amd64 agent (the Dockerfile cross-compiles, kaniko
+`--custom-platform`), pushed as `<tag>-linux-amd64` and `<tag>-linux-arm64`, and joined in one
+index tagged `<tag>`; each platform image and the index are signed and attested, and the index
+digest is the one to pin. The public key is `cosign.pub`. Nothing is written to the public
+transparency log.
 
-**Before taking a new pin**, of an image digest or of the darwin asset, run (cosign v3, jq, gh):
+**Before taking a new pin**, of an image digest or of a binary asset, run (cosign v3, jq, gh):
 
 ```bash
 scripts/verify-release.sh image public.ecr.aws/q8n4g4f2/sesame@sha256:<digest> v<tag>
 scripts/verify-release.sh image 226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker@sha256:<digest> v<tag>   # after a registry login
-scripts/verify-release.sh darwin v<tag>
+scripts/verify-release.sh darwin v<tag>                # or linux-amd64, linux-arm64
 ```
 
 It fails unless the signature verifies against `cosign.pub` and the signed provenance names

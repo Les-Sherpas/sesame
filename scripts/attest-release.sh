@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Signs a sesame release and attaches its SBOMs and provenance. Run by the `attest` step of
-# .woodpecker/release.yaml after both images are pushed and dist/sesame-darwin-arm64 is built.
+# .woodpecker/release.yaml after kaniko wrote the image tarballs and the binaries step the
+# three sesame-<os>-<arch> binaries into $DIST.
 #
-#   images: pushed from the kaniko tarballs in $DIST, then a cosign signature, an SPDX SBOM attestation (type spdxjson) and a SLSA v1
-#           provenance attestation (type slsaprovenance1), each on the pushed digest
-#   darwin: dist/sesame-darwin-arm64.sigstore.json (signature bundle) and the SBOM and
-#           provenance as attestation bundles (*.sbom.sigstore.json, *.provenance.sigstore.json)
+#   images: pushed from the kaniko tarballs in $DIST, then a cosign signature, an SPDX SBOM
+#           attestation (type spdxjson) and a SLSA v1 provenance attestation (type
+#           slsaprovenance1) on each pushed digest. The client's two platform images
+#           (tags <tag>-linux-amd64, <tag>-linux-arm64) are joined in one index (tag <tag>),
+#           which is signed too and carries the provenance and both platforms' SBOMs: the
+#           index digest is what IMAGES lists and consumers pin.
+#   binaries: dist/<binary>.sigstore.json (signature bundle) and the SBOM and provenance as
+#           attestation bundles (*.sbom.sigstore.json, *.provenance.sigstore.json)
 #
 # The signing key is the KMS key COSIGN_KEY names: only the AWS role sesame-signer may sign
 # with it, and only the `sesame` client (tag events) may assume that role. Nothing goes to
@@ -17,6 +22,7 @@
 # AWS credentials and AWS_REGION for the KMS key. TOOLS_DIR holds cosign, syft and crane
 # (install-release-tools.sh).
 set -euo pipefail
+shopt -s inherit_errexit
 
 : "${CI_COMMIT_TAG:?}" "${CI_COMMIT_SHA:?}" "${CI_PIPELINE_URL:?}" "${COSIGN_KEY:?}" "${TOOLS_DIR:?}"
 # The broker is private (ECR, eu-west-3); the client is public (ECR Public): CI steps and the
@@ -55,29 +61,63 @@ sign=(--key "$COSIGN_KEY" --signing-config "$(dirname "$0")/cosign-signing-confi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Each image was built to $DIST/<name>.tar (kaniko --no-push). crane push prints the
-# pushed digest: that digest is what gets signed, never one read back from the tag.
-for name in sesame-broker sesame; do
-	repo=$BROKER_IMAGE
-	[[ $name == sesame ]] && repo=$SESAME_IMAGE
-	pushed=$(crane push "$DIST/$name.tar" "$repo:$CI_COMMIT_TAG")
-	digest=${pushed##*@}
-	[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "crane push of $name printed $pushed, not a digest" >&2; exit 1; }
-	rm -f "$DIST/$name.tar"
-	ref="$repo@$digest"
-	syft scan "registry:$ref" -q -o "spdx-json=$work/$name.spdx.json"
-	provenance "$ref" >"$work/$name.provenance.json"
-	cosign sign "${sign[@]}" "$ref"
-	cosign attest "${sign[@]}" --type spdxjson --predicate "$work/$name.spdx.json" "$ref"
-	cosign attest "${sign[@]}" --type slsaprovenance1 --predicate "$work/$name.provenance.json" "$ref"
-	echo "$ref" >>"$DIST/IMAGES"
-done
+# checked_ref <command> <printed reference> prints the reference when it ends in a digest.
+checked_ref() {
+	[[ $2 =~ @sha256:[0-9a-f]{64}$ ]] || { echo "$1 printed $2, not a digest reference" >&2; exit 1; }
+	echo "$2"
+}
 
-blob="$DIST/sesame-darwin-arm64"
-syft scan "file:$blob" -q -o "spdx-json=$work/darwin.spdx.json"
-provenance "sesame-darwin-arm64" >"$work/darwin.provenance.json"
-cosign sign-blob "${sign[@]}" --bundle "$blob.sigstore.json" "$blob"
-cosign attest-blob "${sign[@]}" --type spdxjson --predicate "$work/darwin.spdx.json" --bundle "$blob.sbom.sigstore.json" "$blob"
-cosign attest-blob "${sign[@]}" --type slsaprovenance1 --predicate "$work/darwin.provenance.json" --bundle "$blob.provenance.sigstore.json" "$blob"
-cp "$work/darwin.spdx.json" "$blob.spdx.json"
+# push_image <tarball> <repository:tag> pushes a kaniko tarball and prints repository@digest.
+# crane push prints the pushed digest: that digest is what gets signed, never one read back
+# from the tag.
+push_image() {
+	local pushed
+	pushed=$(crane push "$1" "$2")
+	rm -f "$1"
+	checked_ref "crane push $1" "${2%:*}@${pushed##*@}"
+}
+
+# sign_image <repository@digest> <provenance file> <SBOM file>... signs the digest and attests
+# its provenance and each SBOM.
+sign_image() {
+	local ref=$1 prov=$2 sbom
+	shift 2
+	cosign sign "${sign[@]}" "$ref"
+	for sbom in "$@"; do
+		cosign attest "${sign[@]}" --type spdxjson --predicate "$sbom" "$ref"
+	done
+	cosign attest "${sign[@]}" --type slsaprovenance1 --predicate "$prov" "$ref"
+}
+
+# Each image was built to $DIST/<name>.tar (kaniko --no-push).
+broker=$(push_image "$DIST/sesame-broker.tar" "$BROKER_IMAGE:$CI_COMMIT_TAG")
+syft scan "registry:$broker" -q -o "spdx-json=$work/sesame-broker.spdx.json"
+provenance "$broker" >"$work/sesame-broker.provenance.json"
+sign_image "$broker" "$work/sesame-broker.provenance.json" "$work/sesame-broker.spdx.json"
+echo "$broker" >>"$DIST/IMAGES"
+
+platform_refs=() platform_sboms=()
+for arch in amd64 arm64; do
+	ref=$(push_image "$DIST/sesame-linux-$arch.tar" "$SESAME_IMAGE:$CI_COMMIT_TAG-linux-$arch")
+	syft scan "registry:$ref" -q -o "spdx-json=$work/sesame-linux-$arch.spdx.json"
+	provenance "$ref" >"$work/sesame-linux-$arch.provenance.json"
+	sign_image "$ref" "$work/sesame-linux-$arch.provenance.json" "$work/sesame-linux-$arch.spdx.json"
+	platform_refs+=(-m "$ref")
+	platform_sboms+=("$work/sesame-linux-$arch.spdx.json")
+done
+# Docker media types, as kaniko's platform images: crane reads each one's platform from its config.
+index=$(checked_ref "crane index append" "$(crane index append --docker-empty-base "${platform_refs[@]}" -t "$SESAME_IMAGE:$CI_COMMIT_TAG")")
+provenance "$index" >"$work/sesame.provenance.json"
+sign_image "$index" "$work/sesame.provenance.json" "${platform_sboms[@]}"
+echo "$index" >>"$DIST/IMAGES"
+
+for binary in sesame-darwin-arm64 sesame-linux-amd64 sesame-linux-arm64; do
+	blob="$DIST/$binary"
+	syft scan "file:$blob" -q -o "spdx-json=$work/$binary.spdx.json"
+	provenance "$binary" >"$work/$binary.provenance.json"
+	cosign sign-blob "${sign[@]}" --bundle "$blob.sigstore.json" "$blob"
+	cosign attest-blob "${sign[@]}" --type spdxjson --predicate "$work/$binary.spdx.json" --bundle "$blob.sbom.sigstore.json" "$blob"
+	cosign attest-blob "${sign[@]}" --type slsaprovenance1 --predicate "$work/$binary.provenance.json" --bundle "$blob.provenance.sigstore.json" "$blob"
+	cp "$work/$binary.spdx.json" "$blob.spdx.json"
+done
 cat "$DIST/IMAGES"
