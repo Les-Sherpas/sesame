@@ -183,9 +183,13 @@ Validation (all at parse, so `sesame registry check` and every reload enforce it
   `public_key` in two entries is an error.
 - Grants keep every existing non-operator rule: no `*`, nothing above the App's permissions, and
   on a protected repository read only (a workload is never a repository's release client).
-- A workload holds no `apt_sign` grant and only read-only static secrets: a `github-pat-classic`
-  whose every scope is `read:packages`, `read:org` or `read:user`. A `gpg-key`, a write scope and
-  any other kind are refused.
+- A workload holds no `apt_sign` grant, and only read-only static secrets (a `read-token`, or a
+  `github-pat-classic` whose every scope is `read:packages`, `read:org` or `read:user`) or
+  `workload-secret` statics. A `workload-secret` is a random secret a team's own services share to
+  authenticate one another (a cron or webhook header, no `scopes`): it can authorize writes on those
+  services, but it is vended to the services that present or check it, which are workloads, and
+  never to CI (a `ci-repo` or `ci-repo-pr` client granted one is refused). A `gpg-key`, a write
+  scope and any other kind are refused.
 - `issuers` and `federation` are new keys: a broker older than this change rejects such a
   registry (`KnownFields`), so the broker release goes out before the registry change.
 
