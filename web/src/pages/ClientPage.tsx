@@ -11,6 +11,7 @@ import {
   KindBadge,
   Loaded,
   PageHeader,
+  RoleBadge,
   Section,
 } from '../components/ui';
 
@@ -37,7 +38,10 @@ export function ClientPage() {
   return (
     <>
       <PageHeader title={client.name}>
-        <KindBadge kind={client.kind} />
+        <span className="flex gap-1">
+          <KindBadge kind={client.kind} />
+          {client.kind === 'operator' ? <RoleBadge role={client.role} /> : null}
+        </span>
       </PageHeader>
 
       <Section title="Identity">
@@ -77,6 +81,8 @@ function KindDetails({ client }: { client: Client }) {
         <>
           <dt className="text-zinc-500">Headscale login</dt>
           <dd className="font-mono">{client.headscale_login}</dd>
+          <dt className="text-zinc-500">role</dt>
+          <dd>{client.role ?? 'none: only the grants listed below'}</dd>
           <dt className="text-zinc-500">pinned devices</dt>
           <dd>
             {client.node_keys?.length ? (

@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { WILDCARD, type ClientKind, type Grant } from '../api/schemas';
+import { WILDCARD, type ClientKind, type Grant, type OperatorRole } from '../api/schemas';
 import { formatPermissions, rotation } from '../domain';
 
 type Tone = 'neutral' | 'good' | 'warn' | 'bad' | 'info';
@@ -92,6 +92,13 @@ export function KindBadge({ kind }: { kind: ClientKind }) {
   return <Badge tone={tone}>{label}</Badge>;
 }
 
+const roleTones: Record<OperatorRole, Tone> = { reader: 'neutral', user: 'info', admin: 'warn' };
+
+/** An operator's role; an operator without one holds only the grants its entry lists. */
+export function RoleBadge({ role }: { role: OperatorRole | undefined }) {
+  return role ? <Badge tone={roleTones[role]}>role {role}</Badge> : null;
+}
+
 export function RotationBadge({
   rotateBy,
   breached,
@@ -136,6 +143,9 @@ export function GrantView({ grant }: { grant: Grant }) {
         </>
       ) : null}
       <GrantTarget grant={grant} />
+      {grant.from_role ? (
+        <span className="text-xs text-zinc-500 dark:text-zinc-400"> (from role)</span>
+      ) : null}
     </span>
   );
 }

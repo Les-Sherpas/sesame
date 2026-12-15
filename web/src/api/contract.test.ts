@@ -27,6 +27,13 @@ describe('broker contract', () => {
     );
   });
 
+  it("parses an operator's role and marks the grants it gives", () => {
+    const reg = registrySchema.parse(registryBreakGlass);
+    const anna = reg.clients.find((c) => c.name === 'anna');
+    expect(anna).toMatchObject({ kind: 'operator', role: 'reader' });
+    expect(anna?.allow.map((g) => g.from_role ?? false)).toEqual([true, false]);
+  });
+
   it('parses apt_sign grants, break_glass entries and step-up fingerprints', () => {
     const reg = registrySchema.parse(registryBreakGlass);
     const mimic = reg.clients.find((c) => c.name === 'mimic');

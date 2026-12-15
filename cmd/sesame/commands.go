@@ -7,10 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -279,12 +281,15 @@ func cmdWhoami(ctx context.Context, c *client.Client, stdout io.Writer) error {
 }
 
 func cmdRegistry(args []string, stdout io.Writer) error {
-	if len(args) != 2 || args[0] != "check" {
-		return errors.New("usage: sesame registry check <path>")
+	if len(args) != 2 || (args[0] != "check" && args[0] != "grants") {
+		return errors.New("usage: sesame registry check|grants <path>")
 	}
 	r, err := registry.Load(args[1])
 	if err != nil {
 		return err
+	}
+	if args[0] == "grants" {
+		return printGrants(r, stdout)
 	}
 	for _, w := range r.Warnings() {
 		fmt.Fprintln(stdout, "warning:", w)
@@ -369,21 +374,50 @@ func cmdKeygen(args []string, stdout io.Writer) error {
 func grants(c registry.Client) string {
 	var out []string
 	for _, g := range c.Allow {
-		switch {
-		case g.GitHub != nil:
-			var p []string
-			for k, v := range g.GitHub.Permissions {
-				p = append(p, k+"="+v)
-			}
-			sort.Strings(p)
-			out = append(out, "github:"+g.GitHub.Repo+"("+strings.Join(p, ",")+")")
-		case g.AWS != nil:
-			out = append(out, "aws:"+g.AWS.Role)
-		case g.Static != nil:
-			out = append(out, "static:"+g.Static.Name)
-		case g.AptSign != nil:
-			out = append(out, "apt_sign:"+g.AptSign.Key+"("+strings.Join(g.AptSign.Suites, ",")+")")
-		}
+		out = append(out, grantString(g))
 	}
 	return strings.Join(out, " ")
+}
+
+// printGrants prints every grant each client holds once its role is expanded, one
+// "<client> daily|break_glass <grant>" line each, sorted and without repeats: two
+// registries that grant the same print the same lines, whatever their roles.
+func printGrants(r *registry.Registry, stdout io.Writer) error {
+	seen := map[string]bool{}
+	for _, c := range r.Clients {
+		for _, g := range c.Allow {
+			seen[c.Name+" daily "+grantString(g)] = true
+		}
+		if c.BreakGlass != nil {
+			for _, g := range c.BreakGlass.Allow {
+				seen[c.Name+" break_glass "+grantString(g)] = true
+			}
+		}
+	}
+	lines := slices.Sorted(maps.Keys(seen))
+	for _, l := range lines {
+		if _, err := fmt.Fprintln(stdout, l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func grantString(g registry.Grant) string {
+	switch {
+	case g.GitHub != nil:
+		var p []string
+		for k, v := range g.GitHub.Permissions {
+			p = append(p, k+"="+v)
+		}
+		sort.Strings(p)
+		return "github:" + g.GitHub.Repo + "(" + strings.Join(p, ",") + ")"
+	case g.AWS != nil:
+		return "aws:" + g.AWS.Role
+	case g.Static != nil:
+		return "static:" + g.Static.Name
+	case g.AptSign != nil:
+		return "apt_sign:" + g.AptSign.Key + "(" + strings.Join(g.AptSign.Suites, ",") + ")"
+	}
+	return ""
 }

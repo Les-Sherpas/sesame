@@ -38,6 +38,7 @@ type clientView struct {
 	Kind           string           `json:"kind"`
 	Owner          string           `json:"owner,omitempty"`
 	HeadscaleLogin string           `json:"headscale_login,omitempty"`
+	Role           string           `json:"role,omitempty"`
 	NodeKeys       []string         `json:"node_keys,omitempty"`
 	StepUpKeys     []string         `json:"step_up_keys,omitempty"`
 	HandleEvents   []string         `json:"handle_events,omitempty"`
@@ -75,6 +76,7 @@ func federationViews(fs []registry.Federation) []federationView {
 // grantView is one allow entry, tagged by type: github carries repo and permissions,
 // aws carries role, static carries name, apt_sign carries name (the key) and suites.
 // break_glass marks an entry of break_glass.allow, granted only with a step-up.
+// from_role marks an entry the operator's role gives rather than its own entry.
 type grantView struct {
 	Type        string            `json:"type"`
 	Repo        string            `json:"repo,omitempty"`
@@ -83,6 +85,7 @@ type grantView struct {
 	Name        string            `json:"name,omitempty"`
 	Suites      []string          `json:"suites,omitempty"`
 	BreakGlass  bool              `json:"break_glass,omitempty"`
+	FromRole    bool              `json:"from_role,omitempty"`
 }
 
 func viewGrant(g registry.Grant, breakGlass bool) grantView {
@@ -166,7 +169,7 @@ func buildRegistryView(snap *material.Snapshot, now time.Time) registryResponse 
 		v := clientView{Name: c.Name, Kind: c.Kind, Owner: c.Owner, Allow: make([]grantView, 0, len(c.Allow))}
 		switch c.Kind {
 		case registry.KindOperator:
-			v.HeadscaleLogin, v.NodeKeys = c.HeadscaleLogin, slices.Clone(c.NodeKeys)
+			v.HeadscaleLogin, v.Role, v.NodeKeys = c.HeadscaleLogin, c.Role, slices.Clone(c.NodeKeys)
 			if c.BreakGlass != nil {
 				for _, line := range c.BreakGlass.StepUpKeys {
 					if k, err := stepup.ParseKey(line); err == nil {
@@ -180,12 +183,16 @@ func buildRegistryView(snap *material.Snapshot, now time.Time) registryResponse 
 			loaded := handled[c.Name]
 			v.HandleEvents, v.HandleLoaded = slices.Clone(c.HandleEvents), &loaded
 		}
-		for _, g := range c.Allow {
-			v.Allow = append(v.Allow, viewGrant(g, false))
+		for i, g := range c.Allow {
+			gv := viewGrant(g, false)
+			gv.FromRole = c.FromRole(false, i)
+			v.Allow = append(v.Allow, gv)
 		}
 		if c.BreakGlass != nil {
-			for _, g := range c.BreakGlass.Allow {
-				v.Allow = append(v.Allow, viewGrant(g, true))
+			for i, g := range c.BreakGlass.Allow {
+				gv := viewGrant(g, true)
+				gv.FromRole = c.FromRole(true, i)
+				v.Allow = append(v.Allow, gv)
 			}
 		}
 		out.Clients = append(out.Clients, v)

@@ -9,6 +9,7 @@ import {
   KindBadge,
   Loaded,
   PageHeader,
+  RoleBadge,
   Table,
   Td,
 } from '../components/ui';
@@ -95,7 +96,10 @@ export function ClientsPage() {
                 <ClientLink name={c.name} />
               </Td>
               <Td>
-                <KindBadge kind={c.kind} />
+                <span className="flex flex-wrap gap-1">
+                  <KindBadge kind={c.kind} />
+                  {c.kind === 'operator' ? <RoleBadge role={c.role} /> : null}
+                </span>
               </Td>
               <Td mono>{who(c)}</Td>
               <Td>

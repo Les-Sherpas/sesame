@@ -187,6 +187,28 @@ func TestRegistryCommands(t *testing.T) {
 	_ = io.Discard
 }
 
+// `registry grants` prints the same lines for an operator written with a role as for the
+// same grants written out: that diff is how a move to roles proves it changes no right.
+func TestRegistryGrantsExpandsRoles(t *testing.T) {
+	dir := t.TempDir()
+	const head = "clients:\n  - name: op\n    kind: operator\n    headscale_login: op\n"
+	byRole := filepath.Join(dir, "role.yaml")
+	byHand := filepath.Join(dir, "hand.yaml")
+	if err := os.WriteFile(byRole, []byte(head+"    role: user\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(byHand, []byte(head+"    allow:\n      - github: { repo: \"*\", permissions: { metadata: read, contents: read } }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, a, errs := sesame(t, nil, "registry", "grants", byRole)
+	if code != 0 || a != "op daily github:*(contents=read,metadata=read)\n" {
+		t.Fatalf("grants: %d %q %q", code, a, errs)
+	}
+	if _, b, _ := sesame(t, nil, "registry", "grants", byHand); b != a {
+		t.Fatalf("written out: %q, role: %q", b, a)
+	}
+}
+
 func TestKeygen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mac.pem")
 	code, out, errb := sesame(t, nil, "keygen", path)

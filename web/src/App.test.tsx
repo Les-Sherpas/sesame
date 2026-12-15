@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { createQueryClient } from './api/queries';
 import registry from './api/fixtures/registry.json';
+import registryBreakGlass from './api/fixtures/registry-break-glass.json';
 import whoamiDenied from './api/fixtures/whoami-denied.json';
 import whoamiOperator from './api/fixtures/whoami-operator.json';
 import { App } from './App';
@@ -64,6 +65,14 @@ describe('App', () => {
     expect(await screen.findByRole('heading', { name: 'sherpas-api:pr' })).toBeInTheDocument();
     expect(screen.getByText('sesame_client_pr')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'github-packages-read' })).toBeInTheDocument();
+  });
+
+  it("shows an operator's role and which grants it gives", async () => {
+    broker({ '/v1/whoami': [200, whoamiOperator], '/v1/registry': [200, registryBreakGlass] });
+    renderAt('/clients/anna');
+    expect(await screen.findByRole('heading', { name: 'anna' })).toBeInTheDocument();
+    expect(screen.getByText('role reader')).toBeInTheDocument();
+    expect(screen.getAllByText('(from role)')).toHaveLength(1);
   });
 
   it('says so when a client does not exist', async () => {

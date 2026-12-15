@@ -73,6 +73,36 @@ key's own access control, so pin only a key created to require it. Each break-gl
 carries `step_up` (the key's fingerprint). An operator without `break_glass` keeps its wildcards in
 `allow` for now; `sesame registry check` prints a `warning:` for each.
 
+### Roles
+
+`role: reader | user | admin` on an operator names a preset of grants. When the broker loads the
+registry, it puts the preset in front of `allow` and `break_glass.allow` and then validates the
+expanded lists, so a role grants nothing a hand-written entry could not:
+
+| role | `allow` (daily) | `break_glass.allow` (step-up) | the entry may also list |
+|---|---|---|---|
+| `reader` | `github: { repo: "*", permissions: { contents: read, metadata: read } }` | — | GitHub read grants only; no `break_glass` |
+| `user` | same as `reader` | — | named grants (no wildcard beyond GitHub read); no `break_glass` |
+| `admin` | same as `reader` | `github: { repo: "*", permissions: { contents: write } }`, `aws: { role: "*" }`, `static: { name: "*" }`, `apt_sign: { key: "*", suites: ["*"] }` | named grants; `break_glass.step_up_keys` is **required** |
+
+Any operator can call `whoami` and read the registry view. A grant listed explicitly is added to the
+role's grants. A grant that repeats one of the role's gets a `warning:`. An operator without a role
+keeps exactly the grants its entry lists.
+
+```yaml
+  - name: loup
+    kind: operator
+    role: admin
+    headscale_login: loup
+    node_keys: [nodekey:…]
+    break_glass:
+      step_up_keys: ["ecdsa-sha2-nistp256 AAAA… loup Secure Enclave"]
+```
+
+`sesame registry grants <path>` prints every grant each client holds once roles are expanded: one
+sorted `<client> daily|break_glass <grant>` line per grant. To prove that a move to roles changes
+no right, run it on the file before and after the move, and `diff` the two outputs.
+
 ## apt signing oracle
 
 The broker signs apt `Release` files with a custodied OpenPGP key (a `gpg-key` static secret) that
@@ -175,7 +205,9 @@ to `--target` (`sesame.nodes.sherpas.com:443`) in TLS, verified against the syst
   not read-only (below; the broker refuses it too, whatever `REGISTRY_ENFORCE_TAG_ONLY_WRITES` says) or an `apt_sign` grant;
 - an `owner` (of a client or a static secret) is not a GitHub login (`^[A-Za-z0-9](-?[A-Za-z0-9])*$`,
   at most 39 characters): the SSM document uses it in a root shell;
-- an operator with `break_glass` holds a wildcard beyond read-only GitHub access in `allow`, or a
+- an operator's `role` is not `reader`, `user` or `admin`, or contradicts its entry (see Roles), or a
+  client other than an operator has a `role`;
+- an operator with `break_glass` or a `role` holds a wildcard beyond read-only GitHub access in `allow`, or a
   `break_glass` has no key, a key that is not P-256 (`ecdsa-sha2-nistp256`, `sk-ecdsa-sha2-nistp256@openssh.com`),
   or a key another operator also lists;
 - an `apt_sign` grant names a static secret that is not of kind `gpg-key`, or a wildcard outside an operator;

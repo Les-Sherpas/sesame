@@ -75,6 +75,30 @@
           "break_glass": true
         }
       ]
+    },
+    {
+      "name": "anna",
+      "kind": "operator",
+      "headscale_login": "anna",
+      "role": "reader",
+      "allow": [
+        {
+          "type": "github",
+          "repo": "*",
+          "permissions": {
+            "contents": "read",
+            "metadata": "read"
+          },
+          "from_role": true
+        },
+        {
+          "type": "github",
+          "repo": "sesame",
+          "permissions": {
+            "issues": "read"
+          }
+        }
+      ]
     }
   ],
   "static_secrets": [

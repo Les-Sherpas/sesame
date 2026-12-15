@@ -79,6 +79,12 @@ clients:
         - github: { repo: "*", permissions: { contents: write } }
         - aws: { role: "*" }
         - static: { name: "*" }
+  - name: anna
+    kind: operator
+    headscale_login: anna
+    role: reader
+    allow:
+      - github: { repo: sesame, permissions: { issues: read } }
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -411,8 +417,18 @@ func TestGoldenBreakGlassRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range v.Clients {
+		if c.Name == "anna" {
+			// The role's grant comes first and is marked; the entry's own is not.
+			if c.Role != "reader" || len(c.Allow) != 2 || !c.Allow[0].FromRole || c.Allow[0].Repo != "*" || c.Allow[1].FromRole {
+				t.Errorf("anna: %+v", c)
+			}
+			continue
+		}
 		if c.Name != "loup" {
 			continue
+		}
+		if c.Role != "" {
+			t.Errorf("loup has no role: %q", c.Role)
 		}
 		if !slices.Equal(c.StepUpKeys, []string{"SHA256:4Fd3bwAMeDippXQWBFd6Da+MPQl5Fa4AeaEzrPNYrZk"}) {
 			t.Errorf("step-up keys: %v", c.StepUpKeys)

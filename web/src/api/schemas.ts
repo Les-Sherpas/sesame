@@ -21,8 +21,18 @@ const permissions = z.record(z.string().min(1), permissionLevelSchema);
 /** The registry's wildcard: a grant on every repository, role or secret. */
 export const WILDCARD = '*';
 
-/** Set on an operator's break_glass entries: granted only to a request signed by a step-up key. */
-const breakGlass = { break_glass: z.literal(true).optional() };
+/**
+ * Set on an operator's break_glass entries: granted only to a request signed by a step-up key.
+ * from_role marks an entry the operator's role gives rather than its own registry entry.
+ */
+const breakGlass = {
+  break_glass: z.literal(true).optional(),
+  from_role: z.literal(true).optional(),
+};
+
+/** An operator's preset of grants: reader, user (the daily scope) or admin (user plus break-glass). */
+const operatorRoleSchema = z.enum(['reader', 'user', 'admin']);
+export type OperatorRole = z.output<typeof operatorRoleSchema>;
 
 const grantSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('github'), repo: name, permissions, ...breakGlass }),
@@ -65,6 +75,7 @@ const clientSchema = z.discriminatedUnion('kind', [
     ...clientBase,
     kind: z.literal('operator'),
     headscale_login: name,
+    role: operatorRoleSchema.optional(),
     // The devices the operator is pinned to ("nodekey:<hex>"); empty means refused everywhere.
     node_keys: z.array(name).optional(),
     // SHA256 fingerprints of the hardware-held keys that unlock break_glass.
