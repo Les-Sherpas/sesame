@@ -24,7 +24,7 @@
     },
     {
       "description": "The images the pipelines and the Dockerfile run: tag and digest move together.",
-      "matchManagers": ["woodpecker", "dockerfile", "github-actions"],
+      "matchManagers": ["dockerfile", "github-actions"],
       "groupName": "pipeline and base images"
     }
   ]

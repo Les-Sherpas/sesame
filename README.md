@@ -327,10 +327,9 @@ line of the public listener carries `"listener":"public"`.
 
 ## Supply chain
 
-`.github/workflows/check.yml` (GitHub Actions) and `.woodpecker/check.yaml` run the same checks on
-every push to main, every pull request and nightly: gitleaks on the history and the tree
+`.github/workflows/check.yml` runs on every push to main, every pull request and nightly: gitleaks on the history and the tree
 (`.gitleaks.toml`), the web UI's checks and build, vet, race tests and cross-builds, govulncheck,
-and osv-scanner on `go.mod` and `web/pnpm-lock.yaml`; the GitHub one also runs actionlint. Renovate
+and osv-scanner on `go.mod` and `web/pnpm-lock.yaml`, and actionlint on the workflows. Renovate
 (`renovate.json`) pins and bumps the Go modules, the npm packages, every image digest and every
 action SHA; the release tools in `scripts/install-release-tools.sh` are bumped by hand.
 
@@ -340,8 +339,7 @@ one job holding credentials, runs in the `release` environment (Loup's approval)
 token proves the broker workload `sesame-release` (`SESAME_AUTH=github-actions`), which buys the AWS
 roles `image-push-sesame` and `sesame-signer`; the release upload uses the workflow's own token. No
 secret is stored in GitHub. Pull requests touching the build run the same path as a rehearsal against
-a local registry with a throwaway key. `.woodpecker/` is the previous pipeline, kept until a tag has
-gone through GitHub; Woodpecker no longer runs this repository.
+a local registry with a throwaway key.
 
 The release signs both images and the three binaries with the KMS key
 `alias/sesame-release-signing` (AWS role `sesame-signer`, vended to the workload `sesame-release` only),

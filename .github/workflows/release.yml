@@ -10,9 +10,8 @@
 # federates, buys from the credential broker's public listener (sesame.sherpas.com) the AWS roles image-push-sesame
 # (the two ECR repositories) and sesame-signer (kms:Sign on alias/sesame-release-signing). The release upload uses
 # the workflow's own token. It runs no build and no third-party code but the checksummed release tools: the
-# sesame client it calls is the linux/amd64 binary `build` produced from this tag. Outputs are those of the
-# Woodpecker release it replaces: the same images, assets, signatures, SBOMs and provenance (scripts/attest-release.sh),
-# which consumers check with scripts/verify-release.sh.
+# sesame client it calls is the linux/amd64 binary `build` produced from this tag. Outputs: the images, assets, signatures, SBOMs and
+# provenance scripts/attest-release.sh writes, which consumers check with scripts/verify-release.sh.
 name: release
 on:
   push:

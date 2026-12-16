@@ -1,5 +1,4 @@
-# Every push to main, every pull request and a nightly run: the checks of .woodpecker/check.yaml on GitHub-hosted
-# runners, with the same digest-pinned images: a secret scan of the whole history and the tree, the web UI's checks
+# Every push to main, every pull request and a nightly run, on GitHub-hosted runners with digest-pinned images: a secret scan of the whole history and the tree, the web UI's checks
 # and build, vet, race tests and the release's cross-builds, then the vulnerability gates. The nightly run re-checks
 # everything against the advisories published since the last push. Plus actionlint on the workflows themselves.
 # No job holds a secret or a write permission: a fork's pull request may run all of it. Every action is pinned to the
