@@ -1,4 +1,4 @@
-# gitleaks configuration for the `secrets` step of .woodpecker/check.yaml.
+# gitleaks configuration for the `secrets` job of .github/workflows/check.yml.
 [extend]
 useDefault = true
 

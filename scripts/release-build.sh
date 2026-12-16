@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The sesame release's build on a GitHub-hosted runner (.github/workflows/release.yml), with the
-# images and commands of .woodpecker/release.yaml, from the repository root:
+# The sesame release's build on a GitHub-hosted runner (.github/workflows/release.yml), from the
+# repository root:
 #   binaries  dist/sesame-darwin-arm64, dist/sesame-linux-amd64, dist/sesame-linux-arm64 and
 #             dist/SHA256SUMS, stamped with CI_COMMIT_TAG and CI_COMMIT_SHA
 #   images    kaniko tarballs, built without pushing: dist/sesame-broker.tar (linux/amd64),
@@ -18,7 +18,8 @@ phase=${1:?usage: release-build.sh binaries|images|rehearse}
 [[ $CI_COMMIT_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "FATAL: commit $CI_COMMIT_SHA is not a SHA-1" >&2; exit 1; }
 
 go_image=golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
-# kaniko v1.29.3 honours FROM --platform behind the two FF_KANIKO_FROM_* flags (.woodpecker/release.yaml).
+# kaniko v1.29.3 honours FROM --platform behind the two FF_KANIKO_FROM_* flags
+# (default from v1.30.0); plugin-kaniko's v1.29.1 ignores it and pulls every base for the target platform.
 kaniko_image=docker.io/martizih/kaniko:v1.29.3-debug@sha256:b9229ece04c20943b9e18b01d7d9872ad65dcc633681a5109022f65b545c02a9
 registry_image=registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
 

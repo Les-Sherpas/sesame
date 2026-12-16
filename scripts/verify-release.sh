@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verifies a sesame release artifact before you pin it. Run it before taking any new pin:
-# an image digest (gitops, infrastructure, a .woodpecker step) or a binary asset (darwin:
+# an image digest (gitops, infrastructure, a CI step) or a binary asset (darwin:
 # the macOS golden image).
 #
 #   scripts/verify-release.sh image public.ecr.aws/q8n4g4f2/sesame@sha256:<digest> [v<tag>]

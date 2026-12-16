@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Signs a sesame release and attaches its SBOMs and provenance. Run by the `attest` step of
-# .woodpecker/release.yaml after kaniko wrote the image tarballs and the binaries step the
-# three sesame-<os>-<arch> binaries into $DIST, and by `scripts/release-build.sh rehearse`
-# (.github/workflows/release.yml) against a local registry and a throwaway key.
+# Signs a sesame release and attaches its SBOMs and provenance. Run by the `publish` job of
+# .github/workflows/release.yml after `build` wrote the image tarballs and the three
+# sesame-<os>-<arch> binaries into $DIST, and by `scripts/release-build.sh rehearse` against a
+# local registry and a throwaway key.
 #
 #   images: pushed from the kaniko tarballs in $DIST, then a cosign signature, an SPDX SBOM
 #           attestation (type spdxjson) and a SLSA v1 provenance attestation (type
@@ -19,23 +19,21 @@
 # Consumers check all of it with scripts/verify-release.sh and cosign.pub.
 #
 # Environment: CI_COMMIT_TAG, CI_COMMIT_SHA, CI_PIPELINE_URL, CI_PIPELINE_CREATED (optional),
-# PROVENANCE_WORKFLOW and PROVENANCE_BUILDER (the pipeline file and the builder the provenance
-# names; Woodpecker's by default), COSIGN_KEY, BROKER_IMAGE and SESAME_IMAGE (the repositories
+# PROVENANCE_WORKFLOW and PROVENANCE_BUILDER (the workflow file and the builder the provenance
+# names), COSIGN_KEY, BROKER_IMAGE and SESAME_IMAGE (the repositories
 # below), registry credentials in DOCKER_CONFIG,
 # AWS credentials and AWS_REGION for the KMS key. TOOLS_DIR holds cosign, syft and crane
 # (install-release-tools.sh).
 set -euo pipefail
 shopt -s inherit_errexit
 
-: "${CI_COMMIT_TAG:?}" "${CI_COMMIT_SHA:?}" "${CI_PIPELINE_URL:?}" "${COSIGN_KEY:?}" "${TOOLS_DIR:?}"
+: "${CI_COMMIT_TAG:?}" "${CI_COMMIT_SHA:?}" "${CI_PIPELINE_URL:?}" "${COSIGN_KEY:?}" "${TOOLS_DIR:?}" "${PROVENANCE_WORKFLOW:?}" "${PROVENANCE_BUILDER:?}"
 # The broker is private (ECR, eu-west-3); the client is public (ECR Public): CI steps and the
 # CI hosts pull it without a credential.
 BROKER_IMAGE=${BROKER_IMAGE:-226016658082.dkr.ecr.eu-west-3.amazonaws.com/sesame-broker}
 SESAME_IMAGE=${SESAME_IMAGE:-public.ecr.aws/q8n4g4f2/sesame}
 DIST=${DIST:-dist}
 SOURCE_REPO=https://github.com/Les-Sherpas/sesame
-PROVENANCE_WORKFLOW=${PROVENANCE_WORKFLOW:-.woodpecker/release.yaml}
-PROVENANCE_BUILDER=${PROVENANCE_BUILDER:-https://woodpecker.sherpas.com}
 export PATH="$TOOLS_DIR:$PATH"
 
 # Git allows `"` and `$` in tag names: this release names only v<version>.
