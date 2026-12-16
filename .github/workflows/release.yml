@@ -129,7 +129,7 @@ jobs:
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
           (cd dist && sha256sum -c SHA256SUMS)
           [ "$("$RUNNER_TEMP/sesame/sesame" version --commit)" = "$CI_COMMIT_SHA" ] || { echo "FATAL: the sesame client is not this commit's build" >&2; exit 1; }
-          sesame whoami
+          "$RUNNER_TEMP/sesame/sesame" whoami
       # ECR passwords last 12 hours. Through a file, not a pipe: a failed ecr-login must stop the step, not log crane in
       # with an empty password. The login and the AWS credentials live in this step's process and RUNNER_TEMP only.
       - name: push, sign and attest
