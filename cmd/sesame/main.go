@@ -33,7 +33,7 @@ const usage = `usage:
   sesame registry grants <path>     (every client's grants with roles expanded, one sorted line each)
   sesame admin handle issue|revoke <client> [--registry path]
   sesame admin material set <slot> [--registry path]     (value on stdin)
-  sesame admin reload
+  sesame admin reload [--context name]     (kubectl context of the cluster running the CronJob sesame-material)
   sesame proxy --hostname name [--authkey-file f] [--consume-authkey] [--ephemeral] [--state-dir d] [--listen addr] [--target host:port [--plain]]
   sesame version [--commit]
 

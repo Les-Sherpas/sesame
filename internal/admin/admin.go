@@ -1,6 +1,7 @@
 // Package admin is the operator side of the broker (D6): it writes handles and root
-// material to SSM, handles to Woodpecker, and starts the SSM association that rewrites
-// the broker's mounted Secret. The broker itself never writes anything.
+// material to SSM, handles to Woodpecker, and starts the writer that rewrites the
+// broker's mounted Secret: the CronJob sesame-material on GKE, and the SSM association
+// on k3s while it exists. The broker itself never writes anything.
 package admin
 
 import (
@@ -42,6 +43,7 @@ type SSM interface {
 
 type Admin struct {
 	SSM      SSM
+	Kube     Kube
 	WP       *Woodpecker
 	Registry *registry.Registry
 	Rand     io.Reader
@@ -180,22 +182,55 @@ func (a *Admin) put(ctx context.Context, name, value string, tier types.Paramete
 	return nil
 }
 
-// Reload starts the broker's SSM association, which rewrites the mounted Secret; the
-// broker picks the change up within about two minutes (kubelet sync + 5 s poll).
+// Reload rewrites the broker's mounted Secret. On GKE it creates a Job from the CronJob
+// sesame-material and waits for it; on k3s it starts the SSM association, for as long as
+// that exists (the cut-over to GKE removes it). Both run when both exist, so the reload
+// reaches whichever broker is live. The broker picks the change up within about two
+// minutes (kubelet sync + 5 s poll).
 func (a *Admin) Reload(ctx context.Context) error {
+	var errs []error
+	job, err := a.startMaterialJob(ctx)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("gke: %w", err))
+	}
+	assoc, err := a.startAssociation(ctx)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("k3s: %w", err))
+	} else if assoc != "" {
+		fmt.Fprintf(a.Out, "reload started on k3s (association %s): the broker serves the change within about 2 minutes\n", assoc)
+	}
+	if job != "" {
+		fmt.Fprintf(a.Out, "reload started on GKE (job %s/%s), waiting for it\n", MaterialNamespace, job)
+		if line, err := a.waitMaterialJob(ctx, job); err != nil {
+			errs = append(errs, fmt.Errorf("gke: %w", err))
+		} else {
+			fmt.Fprintf(a.Out, "reload done on GKE: %s\nthe broker serves the change within about 2 minutes\n", line)
+		}
+	}
+	if len(errs) == 0 && job == "" && assoc == "" {
+		return fmt.Errorf("nothing to reload: no CronJob %s/%s on the cluster and no SSM association %s", MaterialNamespace, MaterialCronJob, Association)
+	}
+	return errors.Join(errs...)
+}
+
+// startAssociation starts the k3s association and returns its id, or "" when it is gone.
+func (a *Admin) startAssociation(ctx context.Context) (string, error) {
 	out, err := a.SSM.ListAssociations(ctx, &ssm.ListAssociationsInput{
 		AssociationFilterList: []types.AssociationFilter{{Key: types.AssociationFilterKeyName, Value: aws.String(Association)}},
 	})
 	if err != nil {
-		return fmt.Errorf("ssm list-associations: %w", err)
+		return "", fmt.Errorf("ssm list-associations: %w", err)
 	}
-	if len(out.Associations) != 1 {
-		return fmt.Errorf("want one association named %s, found %d", Association, len(out.Associations))
+	switch len(out.Associations) {
+	case 0:
+		return "", nil
+	case 1:
+	default:
+		return "", fmt.Errorf("want at most one association named %s, found %d", Association, len(out.Associations))
 	}
 	id := aws.ToString(out.Associations[0].AssociationId)
 	if _, err := a.SSM.StartAssociationsOnce(ctx, &ssm.StartAssociationsOnceInput{AssociationIds: []string{id}}); err != nil {
-		return fmt.Errorf("ssm start-associations-once: %w", err)
+		return "", fmt.Errorf("ssm start-associations-once: %w", err)
 	}
-	fmt.Fprintf(a.Out, "reload started (association %s): the broker serves the change within about 2 minutes\n", id)
-	return nil
+	return id, nil
 }
