@@ -10,11 +10,13 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
@@ -27,6 +29,8 @@ import (
 type fakeSSM struct {
 	puts    []*ssm.PutParameterInput
 	started []string
+	// cutOver: the GKE cut-over removed the k3s association.
+	cutOver bool
 }
 
 func (f *fakeSSM) PutParameter(_ context.Context, in *ssm.PutParameterInput, _ ...func(*ssm.Options)) (*ssm.PutParameterOutput, error) {
@@ -35,7 +39,7 @@ func (f *fakeSSM) PutParameter(_ context.Context, in *ssm.PutParameterInput, _ .
 }
 
 func (f *fakeSSM) ListAssociations(_ context.Context, in *ssm.ListAssociationsInput, _ ...func(*ssm.Options)) (*ssm.ListAssociationsOutput, error) {
-	if aws.ToString(in.AssociationFilterList[0].Value) != Association {
+	if f.cutOver || aws.ToString(in.AssociationFilterList[0].Value) != Association {
 		return &ssm.ListAssociationsOutput{}, nil
 	}
 	return &ssm.ListAssociationsOutput{Associations: []types.Association{{AssociationId: aws.String("assoc-1")}}}, nil
@@ -44,6 +48,44 @@ func (f *fakeSSM) ListAssociations(_ context.Context, in *ssm.ListAssociationsIn
 func (f *fakeSSM) StartAssociationsOnce(_ context.Context, in *ssm.StartAssociationsOnceInput, _ ...func(*ssm.Options)) (*ssm.StartAssociationsOnceOutput, error) {
 	f.started = append(f.started, in.AssociationIds...)
 	return &ssm.StartAssociationsOnceOutput{}, nil
+}
+
+// kubectl fakes the four kubectl calls of Reload against a cluster holding (or not) the
+// CronJob of gke/apps/sesame-material in sherpas-gitops.
+type kubectl struct {
+	cronJob bool
+	// conditions are the True condition types each `get job` returns in turn, the last
+	// one repeating.
+	conditions []string
+	logs       string
+	calls      [][]string
+	jobs       []string
+}
+
+func (k *kubectl) Kubectl(_ context.Context, args ...string) ([]byte, error) {
+	k.calls = append(k.calls, args)
+	if len(args) < 3 || args[0] != "-n" || args[1] != MaterialNamespace {
+		return nil, fmt.Errorf("kubectl %v: not in namespace %s", args, MaterialNamespace)
+	}
+	switch verb := args[2:]; {
+	case verb[0] == "get" && verb[1] == "cronjob":
+		if k.cronJob {
+			return []byte("cronjob.batch/sesame-material\n"), nil
+		}
+		return nil, nil
+	case verb[0] == "create" && verb[1] == "job" && verb[3] == "--from=cronjob/sesame-material":
+		k.jobs = append(k.jobs, verb[2])
+		return []byte("job.batch/" + verb[2] + " created\n"), nil
+	case verb[0] == "get" && verb[1] == "job":
+		c := k.conditions[0]
+		if len(k.conditions) > 1 {
+			k.conditions = k.conditions[1:]
+		}
+		return []byte(c), nil
+	case verb[0] == "logs":
+		return []byte(k.logs), nil
+	}
+	return nil, fmt.Errorf("kubectl %v: unexpected", args)
 }
 
 // woodpecker fakes the four Woodpecker 3.21 routes sesame admin uses.
@@ -96,9 +138,11 @@ func setup(t *testing.T) (*Admin, *fakeSSM, *woodpecker) {
 	wp := &woodpecker{secrets: map[string]Secret{}}
 	srv := httptest.NewServer(wp)
 	t.Cleanup(srv.Close)
+	jobPoll = time.Millisecond
 	s := &fakeSSM{}
+	k := &kubectl{cronJob: true, conditions: []string{"SuccessCriteriaMet Complete"}, logs: "sesame objects are in place\n"}
 	return &Admin{
-		SSM: s, Registry: reg, Rand: rand.Reader, Out: &bytes.Buffer{}, KMSKeyID: DefaultKMSKeyID,
+		SSM: s, Kube: k, Registry: reg, Rand: rand.Reader, Out: &bytes.Buffer{}, KMSKeyID: DefaultKMSKeyID,
 		WP: &Woodpecker{BaseURL: srv.URL, Token: "wp-token", HTTP: srv.Client()},
 	}, s, wp
 }
@@ -277,5 +321,75 @@ func TestEveryPutIsEncryptedUnderTheSesameKey(t *testing.T) {
 	a.KMSKeyID = ""
 	if err := a.SetMaterial(ctx, "headscale/broker", []byte("k")); err == nil || len(s.puts) != 5 {
 		t.Fatal("a put without a KMS key id must be refused before it reaches SSM")
+	}
+}
+
+// After the cut-over to GKE, reload starts the writer as `kubectl create job --from=cronjob` does,
+// and says whether it worked.
+func TestReloadCreatesAJobFromTheCronJobAndWaits(t *testing.T) {
+	a, s, _ := setup(t)
+	k := &kubectl{cronJob: true, conditions: []string{"", "", "SuccessCriteriaMet Complete"},
+		logs: "sesame objects are in place: 3 handles, 2 statics\n"}
+	a.Kube = k
+	if err := a.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.jobs) != 1 || !strings.HasPrefix(k.jobs[0], "reload-") {
+		t.Fatalf("jobs created = %v", k.jobs)
+	}
+	if polls := len(k.calls) - 3; polls != 3 {
+		t.Fatalf("polled the job %d times, want 3: %v", polls, k.calls)
+	}
+	out := a.Out.(*bytes.Buffer).String()
+	if !strings.Contains(out, "reload done on GKE: sesame objects are in place: 3 handles, 2 statics") {
+		t.Fatalf("output = %q", out)
+	}
+	if strings.Join(s.started, ",") != "assoc-1" {
+		t.Fatalf("the k3s association must start while it exists: %v", s.started)
+	}
+}
+
+func TestReloadAfterTheCutOverStartsOnlyTheJob(t *testing.T) {
+	a, s, _ := setup(t)
+	s.cutOver = true
+	if err := a.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if k := a.Kube.(*kubectl); len(k.jobs) != 1 || len(s.started) != 0 {
+		t.Fatalf("jobs %v, associations %v", k.jobs, s.started)
+	}
+}
+
+func TestReloadWithoutTheCronJobStartsOnlyTheAssociation(t *testing.T) {
+	a, s, _ := setup(t)
+	k := &kubectl{}
+	a.Kube = k
+	if err := a.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.jobs) != 0 || strings.Join(s.started, ",") != "assoc-1" {
+		t.Fatalf("jobs %v, associations %v", k.jobs, s.started)
+	}
+}
+
+func TestReloadWithNeitherWriterFails(t *testing.T) {
+	a, s, _ := setup(t)
+	a.Kube = &kubectl{}
+	s.cutOver = true
+	if err := a.Reload(context.Background()); err == nil || !strings.Contains(err.Error(), "nothing to reload") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReloadReportsAFailedJob(t *testing.T) {
+	a, s, _ := setup(t)
+	a.Kube = &kubectl{cronJob: true, conditions: []string{"", "FailureTarget Failed"},
+		logs: "AccessDenied: kms:Sign on alias/sesame-material-signing\n"}
+	err := a.Reload(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "failed: AccessDenied: kms:Sign") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(s.started) != 1 {
+		t.Fatalf("the association must still start: %v", s.started)
 	}
 }

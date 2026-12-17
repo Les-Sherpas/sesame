@@ -267,7 +267,7 @@ func run() error {
 	}
 
 	// Kubelet re-projects a changed Secret within about 90 s; a 5 s poll keeps the
-	// whole path (association run, kubelet sync, reload) inside 2 minutes.
+	// whole path (material writer run, kubelet sync, reload) inside 2 minutes.
 	// A failed reload still serves the handles it read (see material.Reload): its
 	// event carries the digest and handle count now in service.
 	go opts.Watch(ctx, policyDir, runtimeDir, 5*time.Second, store, func(s *material.Snapshot, err error) {
